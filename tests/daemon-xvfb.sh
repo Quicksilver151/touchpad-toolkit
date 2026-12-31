@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BIN="${TPT_BIN:-$PWD/target/release/touchpad-toolkit}"
-for tool in Xvfb xdotool xwininfo xdpyinfo cc; do
+for tool in Xvfb xdotool xwininfo xdpyinfo xwd cmp cc; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Missing tool $tool (enter nix develop)." >&2; exit 1; }
 done
 [[ -x "$BIN" ]] || { echo "Missing binary $BIN (run cargo build --release)" >&2; exit 1; }
@@ -30,6 +30,7 @@ for _ in $(seq 1 100); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.05; done
 xdpyinfo >/dev/null 2>&1 || { echo "Xvfb not ready" >&2; exit 1; }
 export LIBGL_ALWAYS_SOFTWARE=1
 export TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1
+export TOUCHPAD_TOOLKIT_UI_TRACE=1
 export XDG_RUNTIME_DIR="$tmp/runtime"
 mkdir -p "$XDG_RUNTIME_DIR"
 cp config.toml "$tmp/config.toml"
@@ -55,6 +56,20 @@ sleep 0.3
 click() { xdotool mousemove --sync "$1" "$2" click 1; sleep 0.12; }
 hud_count() { xwininfo -root -tree 2>/dev/null | grep -c 'touchpad-toolkit-hud' || true; }
 settings_count() { xwininfo -root -tree 2>/dev/null | grep -c 'Touchpad Toolkit Settings' || true; }
+wait_rect() {
+  local name="$1"
+  for _ in $(seq 1 100); do grep -q "UI_RECT $name " "$tmp/app.err" && return 0; sleep 0.05; done
+  echo "settings trace missing UI_RECT $name" >&2; tail -20 "$tmp/app.err" >&2; exit 1
+}
+click_ui() {
+  local name="$1" line x y w h cx cy
+  line=$(grep "UI_RECT $name " "$tmp/app.err" | tail -1)
+  read -r _ _ x y w h <<<"$line"
+  cx=$(awk -v x="$x" -v w="$w" 'BEGIN { printf "%d", 80 + x + w / 2 }')
+  cy=$(awk -v y="$y" -v h="$h" 'BEGIN { printf "%d", 80 + y + h / 2 }')
+  xdotool mousemove --sync "$cx" "$cy"; sleep 0.15
+  xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; sleep 0.3
+}
 
 # Show pad map (row 137) -> HUD window mapped.
 click 16 16
@@ -75,6 +90,25 @@ click 16 16
 click 60 47
 for _ in $(seq 1 60); do [[ "$(settings_count)" -ge 1 ]] && break; sleep 0.05; done
 [[ "$(settings_count)" -ge 1 ]] || { echo "settings window did not open from tray" >&2; xwininfo -root -tree >&2; cat "$tmp/app.err" >&2; exit 1; }
+
+# Save & Apply while the pad map (HUD EGL context) is live: tearing down the old HUD
+# must not destroy the settings window's GL objects; it must stay responsive/repaint.
+wait_rect save-apply
+wait_rect nav-engine
+click_ui save-apply
+for _ in $(seq 1 80); do grep -q 'configuration applied from settings window' "$tmp/app.err" && break; sleep 0.05; done
+grep -q 'configuration applied from settings window' "$tmp/app.err" || { echo "Save & Apply did not apply" >&2; cat "$tmp/app.err" >&2; exit 1; }
+sleep 0.3
+settings_win=$(xdotool search --name '^Touchpad Toolkit Settings$' | head -1)
+[[ -n "$settings_win" ]] || { echo "settings window missing after Save & Apply" >&2; exit 1; }
+xwd -silent -id "$settings_win" -out "$tmp/ui-before.xwd"
+click_ui nav-engine
+sleep 0.35
+xwd -silent -id "$settings_win" -out "$tmp/ui-after.xwd"
+if cmp -s "$tmp/ui-before.xwd" "$tmp/ui-after.xwd"; then
+  echo "settings GUI froze after Save & Apply (window did not repaint on navigation)" >&2
+  exit 1
+fi
 
 # Pause + Resume gestures (row 77) while HUD/settings window are open.
 click 16 16
