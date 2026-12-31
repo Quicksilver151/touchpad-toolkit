@@ -27,7 +27,7 @@ use crate::config::{Axis, AxisKind, AxisMode, Binding, Config, Dock, DockItem, S
 use crate::gesture::{Direction, GateConstraint, Gesture, GestureKind, PinchMotion, parse_gesture};
 use crate::gl::egl::EglContext;
 use crate::hud::painter::{EguiPainter, parse_hex_color};
-use crate::xim::{KeyInput, XimClient};
+use crate::xim::{KeyInput, XimClient, XimResult};
 use crate::zones::Zone;
 
 const TITLE: &str = "Touchpad Toolkit Settings";
@@ -53,6 +53,9 @@ const COL_GREEN: Color32 = Color32::from_rgb(0xa6, 0xe3, 0xa1);
 const COL_YELLOW: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
 const COL_RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
 const COL_CRUST: Color32 = Color32::from_rgb(0x11, 0x11, 0x1b);
+// Opaque dark lavender fill for inactive zones in the pad editor: overlapping
+// translucent fills used to stack lighter and wash out light labels.
+const COL_ZONE_IDLE: Color32 = Color32::from_rgb(0x35, 0x39, 0x58);
 
 #[derive(Debug, Clone)]
 pub enum UiAction {
@@ -496,6 +499,20 @@ fn modifiers_from_state(state: KeyButMask) -> Modifiers {
     }
 }
 
+fn xlib_state_from_keybutmask(state: KeyButMask) -> u32 {
+    let mut out = 0u32;
+    if state.contains(KeyButMask::SHIFT) {
+        out |= 1 << 0;
+    }
+    if state.contains(KeyButMask::CONTROL) {
+        out |= 1 << 2;
+    }
+    if state.contains(KeyButMask::MOD1) {
+        out |= 1 << 3;
+    }
+    out
+}
+
 fn conn_err<E: std::fmt::Display>(e: E) -> String {
     format!("X11: {e}")
 }
@@ -543,7 +560,7 @@ struct UiWindow {
 }
 
 impl UiWindow {
-    fn open(use_xlib_keys: bool) -> Result<Self, String> {
+    fn open() -> Result<Self, String> {
         let (conn, screen_num) = RustConnection::connect(None).map_err(conn_err)?;
         let screen = conn
             .setup()
@@ -569,8 +586,10 @@ impl UiWindow {
         .check()
         .map_err(conn_err)?;
         let window = conn.generate_id().map_err(conn_err)?;
-        let mut event_mask = EventMask::EXPOSURE
+        let event_mask = EventMask::EXPOSURE
             | EventMask::STRUCTURE_NOTIFY
+            | EventMask::KEY_PRESS
+            | EventMask::KEY_RELEASE
             | EventMask::BUTTON_PRESS
             | EventMask::BUTTON_RELEASE
             | EventMask::POINTER_MOTION
@@ -579,9 +598,6 @@ impl UiWindow {
             | EventMask::FOCUS_CHANGE
             | EventMask::PROPERTY_CHANGE
             | EventMask::VISIBILITY_CHANGE;
-        if !use_xlib_keys {
-            event_mask |= EventMask::KEY_PRESS | EventMask::KEY_RELEASE;
-        }
         let aux = CreateWindowAux::new()
             .background_pixel(0x1e1e2e)
             .border_pixel(0)
@@ -758,7 +774,7 @@ pub struct ConfigUi {
 impl ConfigUi {
     pub fn open(config_path: &Path, active_config: &Config) -> Result<Self, String> {
         let mut xim = XimClient::open();
-        let window = UiWindow::open(xim.is_some())?;
+        let window = UiWindow::open()?;
         if let Some(client) = xim.as_mut() {
             client.attach(window.window);
             client.set_focus(true);
@@ -839,7 +855,9 @@ impl ConfigUi {
 
     pub fn raw_fds(&self) -> Vec<RawFd> {
         let mut fds = vec![self.window.raw_fd()];
-        if let Some(xim) = &self.xim {
+        if let Some(xim) = &self.xim
+            && xim.has_input_context()
+        {
             fds.push(xim.fd());
         }
         fds
@@ -858,13 +876,26 @@ impl ConfigUi {
         self.focused
     }
 
-    fn pump_xlib_keys(&mut self) {
-        let keys: Vec<KeyInput> = match self.xim.as_mut() {
-            Some(xim) => xim.drain_keys(),
-            None => return,
+    fn process_keymap_input(&mut self, e: &xproto::KeyPressEvent, press: bool) {
+        let shift = e.state.contains(KeyButMask::SHIFT);
+        let keysym = self.keymap.keysym(e.detail, shift);
+        let modifiers = modifiers_from_state(e.state);
+        let text = if press && !modifiers.ctrl && !modifiers.alt && !modifiers.command {
+            keysym_to_char(keysym).map(String::from).unwrap_or_default()
+        } else {
+            String::new()
         };
-        for key in keys {
-            self.process_key_input(key);
+        self.process_key_input(KeyInput {
+            press,
+            keysym,
+            text,
+            state: xlib_state_from_keybutmask(e.state),
+        });
+    }
+
+    fn pump_xim_events(&mut self) {
+        if let Some(xim) = self.xim.as_mut() {
+            xim.drain_events();
         }
     }
 
@@ -1065,7 +1096,7 @@ impl ConfigUi {
     }
 
     fn pump_events(&mut self) {
-        self.pump_xlib_keys();
+        self.pump_xim_events();
         while let Ok(Some(ev)) = self.window.conn.poll_for_event() {
             match ev {
                 Expose(e) if e.window == self.window.window => self.force_redraw = true,
@@ -1167,37 +1198,71 @@ impl ConfigUi {
                     self.modifiers = modifiers_from_state(e.state);
                     let shift = e.state.contains(KeyButMask::SHIFT);
                     let keysym = self.keymap.keysym(e.detail, shift);
-                    if let Some(key) = keysym_to_egui_key(keysym) {
-                        self.events.push(EguiEvent::Key {
-                            key,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: self.modifiers,
+                    let ctrl_shortcut = self.modifiers.ctrl && !self.modifiers.alt;
+                    if ctrl_shortcut {
+                        // Clipboard/edit shortcuts bypass XIM so they always work while
+                        // an input method is active.
+                        self.process_key_input(KeyInput {
+                            press: true,
+                            keysym,
+                            text: String::new(),
+                            state: xlib_state_from_keybutmask(e.state),
                         });
-                    }
-                    if !self.modifiers.ctrl
-                        && !self.modifiers.alt
-                        && !self.modifiers.command
-                        && let Some(ch) = keysym_to_char(keysym)
-                        && !ch.is_control()
-                    {
-                        self.events.push(EguiEvent::Text(ch.to_string()));
+                    } else {
+                        let mut result = XimResult::Unavailable;
+                        if let Some(xim) = self.xim.as_mut()
+                            && xim.has_input_context()
+                        {
+                            let data = crate::xim::KeyEventData {
+                                press: true,
+                                keycode: u32::from(e.detail),
+                                state: xlib_state_from_keybutmask(e.state),
+                                time: e.time,
+                                root: e.root,
+                                event: e.event,
+                                child: e.child,
+                                root_x: e.root_x,
+                                root_y: e.root_y,
+                                event_x: e.event_x,
+                                event_y: e.event_y,
+                                same_screen: e.same_screen,
+                            };
+                            result = xim.translate_key(&data);
+                        }
+                        match result {
+                            XimResult::Consumed => {}
+                            XimResult::Key(key) => self.process_key_input(key),
+                            XimResult::Unavailable => self.process_keymap_input(&e, true),
+                        }
                     }
                     self.force_redraw = true;
                 }
                 KeyRelease(e) if e.event == self.window.window => {
                     self.modifiers = modifiers_from_state(e.state);
-                    let shift = e.state.contains(KeyButMask::SHIFT);
-                    let keysym = self.keymap.keysym(e.detail, shift);
-                    if let Some(key) = keysym_to_egui_key(keysym) {
-                        self.events.push(EguiEvent::Key {
-                            key,
-                            physical_key: None,
-                            pressed: false,
-                            repeat: false,
-                            modifiers: self.modifiers,
-                        });
+                    let mut result = XimResult::Unavailable;
+                    if let Some(xim) = self.xim.as_mut()
+                        && xim.has_input_context()
+                    {
+                        let data = crate::xim::KeyEventData {
+                            press: false,
+                            keycode: u32::from(e.detail),
+                            state: xlib_state_from_keybutmask(e.state),
+                            time: e.time,
+                            root: e.root,
+                            event: e.event,
+                            child: e.child,
+                            root_x: e.root_x,
+                            root_y: e.root_y,
+                            event_x: e.event_x,
+                            event_y: e.event_y,
+                            same_screen: e.same_screen,
+                        };
+                        result = xim.translate_key(&data);
+                    }
+                    match result {
+                        XimResult::Consumed => {}
+                        XimResult::Key(key) => self.process_key_input(key),
+                        XimResult::Unavailable => self.process_keymap_input(&e, false),
                     }
                 }
                 SelectionRequest(e) if e.owner == self.window.window => {
@@ -1928,11 +1993,7 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
             ),
         );
         let active = state.active_zone.as_deref() == Some(name.as_str());
-        let fill = if active {
-            COL_ACCENT
-        } else {
-            Color32::from_rgba_unmultiplied(COL_ACCENT.r(), COL_ACCENT.g(), COL_ACCENT.b(), 48)
-        };
+        let fill = if active { COL_ACCENT } else { COL_ZONE_IDLE };
         painter.rect_filled(zr, 4.0, fill);
         painter.rect_stroke(
             zr,
@@ -3495,6 +3556,8 @@ mod tests {
         // Lavender accent backgrounds require dark text; light text has poor contrast.
         assert!(contrast_ratio(COL_ACCENT, COL_CRUST) >= 7.0);
         assert!(contrast_ratio(COL_ACCENT, COL_TEXT) < 3.0);
+        // Inactive/overlapping pad-editor zones are opaque dark lavender with light text.
+        assert!(contrast_ratio(COL_ZONE_IDLE, COL_TEXT) >= 7.0);
         // Red danger fills likewise use dark text.
         assert!(contrast_ratio(COL_RED, COL_CRUST) >= 5.0);
     }
