@@ -38,6 +38,9 @@ built around **absolute position detection**.
     for editing the same TOML configuration: device selection/calibration, thresholds,
     visual zone editor, bindings, sequential combinations, gate anchors, axes, dock items,
     and HUD theme (including a draggable pad-map placement preview)
+  - Real text fields with clipboard copy/cut/paste (X11 `CLIPBOARD`, including
+    clipboard-history managers), select-all/undo/redo, UTF-8, and XIM input methods
+    (mozc/fcitx/ibus); new item names are focused and fully selected for instant typing
   - Apply/Save & Apply, Reload from file, Reset defaults, close, inline validation, and
     dirty-state protection — no hidden second config
 - **On-screen overlays**
@@ -111,10 +114,10 @@ enable.
 ```
 
 All gesture, combination, and overlay logic is deterministic and pad-driven. Each HUD
-widget is drawn in its own tightly sized click-through window (one for the top-centre
-popup, one for the pad-map card), so compositor blur and shadows only cover the visible
-widget instead of a full-screen strip. The toolkit observes the touchpad alongside your
-existing desktop stack; it does not replace libinput, the window manager, or your cursor.
+widget is drawn in its own tightly sized window (one click-through top-centre popup and
+one draggable pad-map card), so compositor blur and shadows only cover the visible widget
+instead of a full-screen strip. The toolkit observes the touchpad alongside your existing
+desktop stack; it does not replace libinput, the window manager, or your cursor.
 
 ## Requirements
 
@@ -124,10 +127,12 @@ existing desktop stack; it does not replace libinput, the window manager, or you
 - A protocol-B multitouch touchpad (Linux evdev multitouch with slots and tracking IDs)
   readable by your user — normally via the `input` group or a udev ACL.
 - A GPU with EGL/OpenGL ES 3 for the HUD overlays.
+- `libX11` for the settings window's keyboard/XIM text input (already present on X11 desktops).
 - An XEmbed system tray host for the tray icon (for example polybar's tray).
 - `/bin/sh` and whatever commands/tools you configure: `xdotool`, `wmctrl`,
   `brightnessctl`, `pactl`, media scripts, or your own scripts. These are not bundled;
-  the toolkit itself only runs the commands you write.
+  the toolkit itself only runs the commands you write. The default config enables
+  left-edge **Brightness** (`brightnessctl`) and right-edge **Volume** (`pactl`) axes.
 
 ## Build
 
@@ -209,7 +214,9 @@ gate_slop_mm = 10.0      # max drift of held anchor fingers for simultaneous com
 timeout_ms = 1500        # 0 = no timeout for non-hold gestures
 
 [zones]
-top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }   # percentages of the calibrated pad
+top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }      # percentages of the calibrated pad
+left-edge = { rect = [0.0, 0.0, 10.0, 100.0] }
+right-edge = { rect = [90.0, 0.0, 10.0, 100.0] }
 
 [hud]
 item_width = 132.0
@@ -232,6 +239,31 @@ accent_text = "#1e1e2e"
 name = "focus-left"
 gesture = "3-finger-swipe-left"
 command = "xdotool key super+Left"
+
+# Enabled by default: side-edge brightness and volume bars with popups.
+[[axes]]
+name = "brightness"
+zone = "left-edge"
+axis = "y"
+fingers = 1
+mode = "absolute"
+step_pct = 1.0
+invert = true
+label = "Brightness"
+overlay = true
+command = "brightnessctl set {value_pct}%"
+
+[[axes]]
+name = "volume"
+zone = "right-edge"
+axis = "y"
+fingers = 1
+mode = "absolute"
+step_pct = 1.0
+invert = true
+label = "Volume"
+overlay = true
+command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
 
 [[docks]]
 name = "quick-actions"

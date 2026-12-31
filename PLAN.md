@@ -211,14 +211,14 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 | Input | `evdev` 0.13 raw `/dev/input/event*` reading; own protocol-B slot tracker and pure-Rust recognizer; no libinput/libevdev C linkage |
 | Config | TOML via `serde` 1 + `toml` 1.2, path/XDG handling via `confy` 2; tracked commented `config.toml` template; explicit `--config PATH` |
 | CLI | Hand-parsed subcommands/flags (no `clap`); help/version/usage exit code 2 |
-| X11 | Direct `x11rb` 0.14 (`randr`, `shape` features available) — no libX11 linkage |
+| X11 | Direct `x11rb` 0.14 (`randr`, `shape` features available) for core/HUD/tray; **owner-approved 2027-01-01:** minimal direct `libX11` FFI only in the settings window for XIM/IME and UTF-8 key lookup (needed for mozc/fcitx/ibus); no GTK/Qt/eframe |
 | HUD rendering | Direct `egui` 0.29.1 (`default-features = false`, `features = ["default_fonts"]`) with a thin custom X11/EGL/GLES3 painter adapted from fountain-of-colors; `khronos-egl` 6 + `glow` 0.18; no `eframe`/`egui-winit`/`egui-glow`/`winit`/`glutin`/`wgpu`/GTK |
 | Config UI (MVP, Phase 5) | WM-managed X11 settings window using the same direct `egui` 0.29.1 + thin X11/EGL/GLES3 painter as the HUD (§7.6); no eframe/egui-winit/GTK/extra event loop |
 | Tray | Native XEmbed icon + override-redirect popup menu on a polled `x11rb` connection (no D-Bus/StatusNotifier, no extra polling thread/GTK); Spleen 8×16 ASCII menu glyphs adapted from fountain-of-colors with notice |
 | Low-level OS | `rustix` 1 (event/fs/pipe/process/stdio/thread) + `libc` 0.2 for poll, locks, signals/process details; no async runtime |
 | Process model | One binary; single-threaded `poll(2)` loop; event-driven; no thread pool; actions are fire-and-forget child processes reaped via SIGCHLD |
 | Release profile | `opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"` |
-| Runtime deps | Single binary; system `libEGL` + EGL vendor driver (GPU); `/bin/sh`; optional user tools (`xdotool`, `wmctrl`, scripts). No network, no daemon helper, no Python/Lua runtime |
+| Runtime deps | Single binary; system `libEGL` + EGL vendor driver (GPU), `libX11` (settings text input/XIM), `/bin/sh`; optional user tools (`xdotool`, `wmctrl`, scripts). No network, no daemon helper, no Python/Lua runtime |
 | Wayland (later) | Phase 8 only, behind input/output/tray backend boundaries; requires owner approval of added crates before that phase opens |
 
 **Approved crates for the MVP:** `evdev` 0.13, `serde` 1 (`derive`), `toml` 1.2,
@@ -303,7 +303,8 @@ around them.
 | `src/hud/mod.rs`, `src/hud/dock.rs`, `src/hud/axis.rs`, `src/hud/pad_map.rs` | HUD state/layout (pure) and X11/EGL/egui painter + overlay window lifecycle |
 | `src/hud/painter.rs` (name may be split) | Thin egui tessellation/font-atlas GLES3 painter adapted from fountain-of-colors |
 | `src/tray.rs`, `src/tray_font.rs` | XEmbed tray icon/menu on polled X11 connection; Spleen 8×16 glyphs with BSD-2-Clause notice if adapted |
-| `src/config_ui.rs` (Phase 5, MVP) | Managed egui settings-window lifecycle, two-pane preferences UI, pad-map zone editor, all config editors, validation/draft/apply/save/reload/reset logic, X11 input mapping and GLES3 painter reuse |
+| `src/config_ui.rs` (Phase 5, MVP) | Managed egui settings-window lifecycle, two-pane preferences UI, pad-map zone editor, all config editors, validation/draft/apply/save/reload/reset logic, X11 pointer/clipboard handling, repaint-deadline scheduling, and GLES3 painter reuse |
+| `src/xim.rs` | Minimal direct `libX11` bridge for settings-window keyboard events, UTF-8 lookup, and XIM input methods (fallback when no IM server) |
 | `src/session.rs` | Foreground event loop, timers, pause/reload, device lifecycle, signal self-pipe, single-instance lock |
 | `tests/` | Rust integration tests, trace fixtures, fake scripts, private-Xvfb/tray/hud shell helpers |
 
@@ -600,7 +601,10 @@ items = [
 # [[axes]] (absolute/relative zone controls, §6.5). See config.toml for commented examples.
 ```
 
-Defaults are chosen for the owner's Qtile setup: three-finger swipes send
+Defaults are chosen for the owner's Qtile setup: active `left-edge`/`right-edge` zones
+with `Brightness` (`brightnessctl set {value_pct}%`) and `Volume`
+(`pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%`) side-edge axes are included by
+default; three-finger swipes send
 `super+Left/Right/Up/Down`; a four-finger tap sends `super+Escape`; three fingers landing
 in the top 12% of the pad open the quick-actions dock (which takes precedence over
 bindings starting there). The tracked template contains commented examples for
@@ -1088,8 +1092,9 @@ for absolute axes).
 
 ### 6.6 Worked examples
 
-**Default config** (three-finger cardinal swipes, four-finger tap, one three-finger
-top-edge dock, no active axes/sequences/gates):
+**Default config** (three-finger cardinal swipes, four-finger tap, active left/right
+Brightness and Volume side axes, one three-finger top-edge dock, no active
+sequences/gates):
 
 - Three fingers landing outside the top 12% and moving left ≥ 25 mm, then lifting, fires
   `focus-left` (`xdotool key super+Left`); wide diagonal swipes still map to the nearest
@@ -1354,6 +1359,32 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     switch (off by default, session-local). Dirty Reset/Reload/Close (button or WM close)
     replace the action row with an inline confirmation (`Keep editing` / destructive
     confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
+  - **Contrast rule:** text/glyphs placed on accent/lavender fills (primary buttons,
+    selected labels, active toggle knobs, active pad zones, selection highlights) use
+    dark `crust`/`base` text or a dark surface, never light `text`/white; selected
+    `SelectableLabel`/list entries and the Device pad-region editor must use dark text on
+    accent backgrounds, while tinted/dark zone fills use light text. Audit all themed
+    widgets (combos, selected lists, zone preview, buttons, color swatches).
+  - **Real text input (owner request 2027-01-01):** every text field supports editing
+    shortcuts: Ctrl+A select-all, Ctrl+C/X copy/cut to the X11 `CLIPBOARD` selection,
+    Ctrl+V paste from `CLIPBOARD` (including clipboard-history managers that own the
+    selection), Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y undo/redo, Unicode/UTF-8 character entry, and
+    arrow/Home/End/Backspace/Delete/Tab/Escape. Keyboard events are read on a second
+    `libX11` connection bound to the settings window; `XOpenIM`/`XCreateIC` with
+    `XIMPreeditNothing | XIMStatusNothing` and `Xutf8LookupString`/`XFilterEvent` provide
+    XIM input-method support (mozc/fcitx/ibus via XIM), with graceful fallback to
+    `XLookupString`/keysym mapping when no IM server is available. The window owns the
+    `CLIPBOARD` selection while copied text is active and answers `TARGETS`/
+    `UTF8_STRING`/`STRING` `SelectionRequest`s; paste requests conversion from the
+    current owner asynchronously via `SelectionNotify`. Both X11 fds are polled.
+  - **Focus on add:** when a new binding, sequence, axis, dock, dock item, or zone is
+    added, its name/label text field receives keyboard focus with all existing text
+    selected so typing replaces the default immediately.
+  - **Animation/paint scheduling:** egui repaint requests are honored via a per-window
+    repaint deadline (from `FullOutput.viewport_output[ROOT].repaint_delay`); the daemon
+    poll timeout includes that deadline and services the UI on timeout, so combo/list
+    popup opacity animations and cursor blink play out without continuous input. No 60fps
+    idle loop when no deadline is requested.
   - Text entry supports backspace/delete/select-all/arrows/Home/End/Tab/Escape. The QA
     widget trace (`TOUCHPAD_TOOLKIT_UI_TRACE=1`) names used by tests remain stable across
     visual restyling. The settings window owns its own EGL context and makes it current
@@ -1533,7 +1564,7 @@ implementation and needs owner go-ahead.
 - **HUD/headless egui tests:** headless `egui::Context` runs validate dock/axis-popup/
   pad-map layout and normalized placement math, selection highlight, slider fill/label/
   percentage, label clipping, overflow fit, theme changes, pad-map drag clamping/
-  normalization, and paint only when model changes.
+  normalization, animation repaint deadlines, and paint only when model changes.
 - **Config-window tests (Phase 5, MVP):** headless `egui::Context` tests drive every
   control/page mapping (device/zone editor/bindings/sequences/axes/docks/HUD/raw TOML),
   draft/validation/Apply/Save & Apply/Reload/Reset/Close/Auto-save state transitions, and
@@ -1544,13 +1575,15 @@ implementation and needs owner go-ahead.
   (18 CARD32, PMinSize flag, min 680×520) and `_NET_WM_PID` so malformed hints cannot
   regress real-WM window management; style tests assert the Catppuccin Mocha + lavender
   palette, and the pad-map placement preview/percent fields edit `pad_map_x`/`pad_map_y`.
-  Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
+  Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks/typing
   into the settings window (using the opt-in `TOUCHPAD_TOOLKIT_UI_TRACE=1` rect log and
-  stable widget rects): open from tray Configure…, navigate Bindings, add a binding,
-  Save & Apply (file write + session apply), add a dirty binding, Reload → confirm
-  discard, Reset defaults (no file write), dirty Close → confirm, then tray Quit exit 0,
-  with all windows/processes cleaned up. Real-GPU memory/binary impact measured in
-  Phase 5.
+  stable widget rects): open from tray Configure…, open a ComboBox and assert frames keep
+  painting while idle (animation repaint deadline), add a binding and paste from an
+  external X11 `CLIPBOARD` owner into the auto-focused/selected name field, Save & Apply
+  (file write + session apply), add another binding and verify Ctrl+A/Ctrl+C/Ctrl+V
+  copy/paste, add a dirty binding, Reload → confirm discard, Reset defaults (no file
+  write), dirty Close → confirm, then tray Quit exit 0, with all windows/processes
+  cleaned up. Real-GPU memory/binary impact measured in Phase 5.
 - **Private-Xvfb scripts (never the live display):** explicit
   `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` opt-in. Verify managed/
   override window properties (ARGB depth, override-redirect, skip-taskbar/pager, above/
