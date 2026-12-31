@@ -191,6 +191,22 @@ mod platform {
             )
             .map_err(|error| format!("tray menu window: {error}"))?;
 
+            let overlay_atom = conn
+                .intern_atom(false, b"_TOUCHPAD_TOOLKIT_OVERLAY")
+                .map_err(|error| format!("tray atom: {error}"))?
+                .reply()
+                .map_err(|error| format!("tray atom reply: {error}"))?
+                .atom;
+            conn.change_property32(
+                PropMode::REPLACE,
+                menu_window,
+                overlay_atom,
+                AtomEnum::CARDINAL,
+                &[1],
+            )
+            .map_err(|error| format!("tray menu overlay property: {error}"))?
+            .check()
+            .map_err(|error| format!("tray menu overlay property check: {error}"))?;
             let xembed_info = conn
                 .intern_atom(false, b"_XEMBED_INFO")
                 .map_err(|error| format!("tray atom: {error}"))?

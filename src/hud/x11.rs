@@ -13,6 +13,7 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, NONE};
 
 pub const HUD_WINDOW_HEIGHT: u16 = 320;
 const WINDOW_TITLE: &str = "touchpad-toolkit-hud";
+const OVERLAY_PROPERTY: &[u8] = b"_TOUCHPAD_TOOLKIT_OVERLAY";
 const WM_CLASS_VALUE: &[u8] = b"touchpad-toolkit\0TouchpadToolkit\0";
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -31,6 +32,7 @@ pub struct OverlayWindow {
     monitor_h: u16,
     loaded_pos: Option<(u16, u16)>,
     window: xproto::Window,
+    overlay_atom: xproto::Atom,
     colormap: xproto::Colormap,
     visual_id: xproto::Visualid,
     width: u16,
@@ -174,6 +176,7 @@ impl OverlayWindow {
             monitor_h: mh,
             loaded_pos: None,
             window,
+            overlay_atom: 0,
             colormap,
             visual_id: visual.visual_id,
             width,
@@ -190,7 +193,7 @@ impl OverlayWindow {
         Ok(win)
     }
 
-    fn setup(&self, screen: &xproto::Screen) -> Result<(), String> {
+    fn setup(&mut self, screen: &xproto::Screen) -> Result<(), String> {
         let title_atom = intern_atom(&self.conn, b"_NET_WM_NAME")?;
         let utf8_atom = intern_atom(&self.conn, b"UTF8_STRING")?;
         let window_type = intern_atom(&self.conn, b"_NET_WM_WINDOW_TYPE")?;
@@ -201,6 +204,7 @@ impl OverlayWindow {
         let state_skip_taskbar = intern_atom(&self.conn, b"_NET_WM_STATE_SKIP_TASKBAR")?;
         let state_skip_pager = intern_atom(&self.conn, b"_NET_WM_STATE_SKIP_PAGER")?;
         let desktop = intern_atom(&self.conn, b"_NET_WM_DESKTOP")?;
+        let overlay_atom = intern_atom(&self.conn, OVERLAY_PROPERTY)?;
         let c = &self.conn;
         let w = self.window;
         c.change_property8(
@@ -268,6 +272,17 @@ impl OverlayWindow {
         .map_err(conn_err)?
         .check()
         .map_err(reply_err)?;
+        c.change_property32(
+            xproto::PropMode::REPLACE,
+            w,
+            overlay_atom,
+            xproto::AtomEnum::CARDINAL,
+            &[1],
+        )
+        .map_err(conn_err)?
+        .check()
+        .map_err(reply_err)?;
+        self.overlay_atom = overlay_atom;
         shape::rectangles(
             &self.conn,
             shape::SO::SET,
@@ -432,13 +447,45 @@ impl OverlayWindow {
         Ok(())
     }
 
+    fn is_app_overlay(&self, window: xproto::Window) -> bool {
+        if window == self.window {
+            return true;
+        }
+        self.conn
+            .get_property(
+                false,
+                window,
+                self.overlay_atom,
+                xproto::AtomEnum::CARDINAL,
+                0,
+                1,
+            )
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().and_then(|mut values| values.next()))
+            == Some(1)
+    }
+
     pub fn process_events(&mut self) -> HudX11Events {
         let mut events = HudX11Events::default();
         while let Ok(Some(ev)) = self.conn.poll_for_event() {
             match ev {
                 Event::Expose(e) if e.window == self.window => events.expose = true,
-                Event::MapNotify(e) if e.window != self.window => events.restack = true,
-                Event::ConfigureNotify(e) if e.window != self.window => events.restack = true,
+                Event::MapNotify(e)
+                    if e.window != self.window && !self.is_app_overlay(e.window) =>
+                {
+                    events.restack = true;
+                }
+                Event::ConfigureNotify(e)
+                    if e.window != self.window && !self.is_app_overlay(e.window) =>
+                {
+                    events.restack = true;
+                }
+                Event::CirculateNotify(e)
+                    if e.window != self.window && !self.is_app_overlay(e.window) =>
+                {
+                    events.restack = true;
+                }
                 Event::ButtonPress(e) if e.event == self.window && e.detail == 1 => {
                     self.dragging = true;
                     self.drag_last = (e.root_x, e.root_y);
