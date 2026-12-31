@@ -6,6 +6,8 @@ pub mod actions;
 pub mod config;
 pub mod engine;
 pub mod gesture;
+pub mod gl;
+pub mod hud;
 pub mod input;
 pub mod replay;
 pub mod session;

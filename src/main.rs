@@ -9,7 +9,7 @@ use touchpad_toolkit::config::{
 };
 use touchpad_toolkit::input::{format_touchpad_line, list_touchpads};
 use touchpad_toolkit::replay::{ReplayOptions, run_replay};
-use touchpad_toolkit::session::run_headless;
+use touchpad_toolkit::session::run_daemon;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -20,8 +20,9 @@ USAGE:
     touchpad-toolkit [--config PATH] <COMMAND> [OPTIONS]
 
 COMMANDS:
-    run     [--headless] [--dry-run] [--verbose]   Run the foreground daemon
-                                                  (headless needs no X11; HUD/tray in Phases 3–4)
+    run     [--headless] [--show-pad-map] [--dry-run] [--verbose]
+                                                  Run the foreground daemon (X11 HUD;
+                                                  tray arrives in Phase 4)
     list                                           List readable touchpad candidates
     check                                          Validate the configuration
     init    [--force]                              Write the default configuration
@@ -46,6 +47,7 @@ enum Command {
         headless: bool,
         dry_run: bool,
         verbose: bool,
+        show_pad_map: bool,
     },
     Replay {
         trace: String,
@@ -73,6 +75,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     let mut headless = false;
     let mut dry_run = false;
     let mut verbose = false;
+    let mut show_pad_map = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -110,6 +113,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             "--headless" => headless = true,
             "--dry-run" => dry_run = true,
             "--verbose" => verbose = true,
+            "--show-pad-map" => show_pad_map = true,
             _ if arg.starts_with('-') => {
                 return Err(usage_error(&format!("unknown option '{arg}'")));
             }
@@ -128,6 +132,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             headless,
             dry_run,
             verbose,
+            show_pad_map,
         },
         "replay" => {
             if positional.len() != 2 {
@@ -149,29 +154,31 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     }
     let flag_error = match command {
         Command::Init { .. } => {
-            if headless || dry_run || verbose {
+            if headless || dry_run || verbose || show_pad_map {
                 Some("--headless/--dry-run/--verbose are not valid with init")
             } else {
                 None
             }
         }
         Command::Check | Command::List => {
-            if force || headless || dry_run || verbose {
+            if force || headless || dry_run || verbose || show_pad_map {
                 Some("only --config is valid with this command")
             } else {
                 None
             }
         }
-        Command::Run { .. } => {
+        Command::Run { show_pad_map, .. } => {
             if force {
                 Some("--force is only valid with init")
+            } else if show_pad_map && headless {
+                Some("--show-pad-map requires non-headless run")
             } else {
                 None
             }
         }
         Command::Replay { .. } => {
-            if force || headless {
-                Some("--force/--headless are not valid with replay")
+            if force || headless || show_pad_map {
+                Some("--force/--headless/--show-pad-map are not valid with replay")
             } else {
                 None
             }
@@ -245,13 +252,8 @@ fn run(args: &[String]) -> Result<ExitCode, (String, u8)> {
             headless,
             dry_run,
             verbose,
+            show_pad_map,
         } => {
-            if !headless {
-                return Err((
-                    "HUD/tray mode arrives in Phases 3–4; use `touchpad-toolkit run --headless` for now".into(),
-                    1,
-                ));
-            }
             let (path, cfg) = match parsed.config {
                 Some(p) => {
                     let cfg = load_config(&p).map_err(|e| (e.to_string(), 1))?;
@@ -264,7 +266,8 @@ fn run(args: &[String]) -> Result<ExitCode, (String, u8)> {
                     (p, cfg)
                 }
             };
-            run_headless(&path, &cfg, dry_run, verbose).map_err(|e| (e, 1))?;
+            run_daemon(&path, &cfg, dry_run, verbose, headless, show_pad_map)
+                .map_err(|e| (e, 1))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Replay {
@@ -340,7 +343,8 @@ mod tests {
             Command::Run {
                 headless: true,
                 dry_run: true,
-                verbose: true
+                verbose: true,
+                show_pad_map: false
             }
         );
         assert_eq!(
@@ -353,6 +357,18 @@ mod tests {
                 verbose: true
             }
         );
+        assert_eq!(
+            parse_args(&args(&["run", "--show-pad-map"]))
+                .unwrap()
+                .command,
+            Command::Run {
+                headless: false,
+                dry_run: false,
+                verbose: false,
+                show_pad_map: true
+            }
+        );
+        assert!(parse_args(&args(&["run", "--headless", "--show-pad-map"])).is_err());
         assert_eq!(parse_args(&args(&["list"])).unwrap().command, Command::List);
         assert_eq!(parse_args(&args(&["-h"])).unwrap().command, Command::Help);
         assert_eq!(

@@ -9,7 +9,8 @@ use std::time::Instant;
 
 use crate::actions::{Executor, commands_for_output};
 use crate::config::Config;
-use crate::engine::{Engine, Output};
+use crate::engine::{Contact, Engine, Output};
+use crate::hud::{Hud, PadMapData};
 use crate::input::{OpenTouchpad, select_and_open};
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -211,14 +212,38 @@ fn dispatch_outputs(outputs: Vec<Output>, config: &Config, executor: &mut Execut
 struct DeviceRuntime {
     open: OpenTouchpad,
     engine: Engine,
+    contacts: Vec<Contact>,
 }
 
-/// Run the headless daemon until SIGINT/SIGTERM, a device loss, or an error.
-pub fn run_headless(
+fn apply_hud_outputs(hud: &mut Option<Hud>, outs: &[Output], config: &Config) {
+    if let Some(h) = hud.as_mut() {
+        h.apply_outputs(outs, config);
+    }
+}
+
+fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config) -> Option<PadMapData> {
+    let rt = runtimes.first()?;
+    Some(PadMapData {
+        device: rt.open.name.clone(),
+        width_mm: rt.open.geometry().width_mm,
+        height_mm: rt.open.geometry().height_mm,
+        zones: config.zones.clone(),
+        contacts: rt.contacts.iter().map(|c| (c.x, c.y)).collect(),
+        paused: false,
+    })
+}
+
+/// Run the daemon (headless or with X11 HUD) until SIGINT/SIGTERM, device loss, or error.
+/// When `headless` is false the X11 overlay is created; failure to create it is a startup
+/// error. A failure while initializing/painting GL disables the HUD with a warning and
+/// keeps gestures/actions running.
+pub fn run_daemon(
     config_path: &Path,
     config: &Config,
     dry_run: bool,
     verbose: bool,
+    headless: bool,
+    show_pad_map: bool,
 ) -> Result<(), String> {
     let _lock = acquire_instance_lock()?;
     let devices = select_and_open(&config.device)?;
@@ -235,23 +260,61 @@ pub fn run_headless(
                 open.geometry().width_mm,
                 open.geometry().height_mm,
             );
-            DeviceRuntime { open, engine }
+            DeviceRuntime {
+                open,
+                engine,
+                contacts: Vec::new(),
+            }
         })
         .collect();
+    let mut hud: Option<Hud> = if headless {
+        None
+    } else {
+        let mut h = Hud::new(config.hud.clone())?;
+        if show_pad_map {
+            h.set_pad_map(pad_map_data(&runtimes, config));
+        }
+        Some(h)
+    };
     let signals = SignalPipe::install()?;
     let start = Instant::now();
     eprintln!(
-        "touchpad-toolkit: running headless with {} device(s){}",
+        "touchpad-toolkit: running {}{} with {} device(s){}",
+        if headless { "headless" } else { "with X11 HUD" },
+        if show_pad_map && !headless {
+            " (pad map shown)"
+        } else {
+            ""
+        },
         runtimes.len(),
         if dry_run { " (dry-run)" } else { "" }
     );
+
+    let sync_hud = |hud: &mut Option<Hud>, runtimes: &[DeviceRuntime], config: &Config| {
+        if let Some(h) = hud.as_mut() {
+            if show_pad_map || h.has_visible_popup() {
+                h.set_pad_map(if show_pad_map {
+                    pad_map_data(runtimes, config)
+                } else {
+                    None
+                });
+            }
+            h.process_events();
+            if let Err(e) = h.sync() {
+                eprintln!("touchpad-toolkit: HUD disabled: {e}");
+                *hud = None;
+            }
+        }
+    };
 
     loop {
         let now = now_ms(start);
         for rt in &mut runtimes {
             let outs = rt.engine.advance(now);
+            apply_hud_outputs(&mut hud, &outs, config);
             dispatch_outputs(outs, config, &mut executor, verbose);
         }
+        sync_hud(&mut hud, &runtimes, config);
         let next_deadline = runtimes
             .iter()
             .filter_map(|r| r.engine.next_deadline_ms())
@@ -269,12 +332,20 @@ pub fn run_headless(
                 revents: 0,
             })
             .collect();
+        let signal_idx = pfds.len();
         pfds.push(libc::pollfd {
             fd: signals.read_fd,
             events: libc::POLLIN,
             revents: 0,
         });
-        let signal_idx = pfds.len() - 1;
+        let hud_idx = hud.as_ref().map(|h| {
+            pfds.push(libc::pollfd {
+                fd: h.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            pfds.len() - 1
+        });
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
         if rc < 0 {
             let err = io::Error::last_os_error();
@@ -303,7 +374,9 @@ pub fn run_headless(
                 match rt.open.drain_frames() {
                     Ok(frames) => {
                         for frame in frames {
+                            rt.contacts = frame.clone();
                             let outs = rt.engine.on_frame(now, &frame);
+                            apply_hud_outputs(&mut hud, &outs, config);
                             dispatch_outputs(outs, config, &mut executor, verbose);
                         }
                     }
@@ -315,8 +388,25 @@ pub fn run_headless(
                 return Err(format!("touchpad {} disconnected", rt.open.path.display()));
             }
         }
+        if let Some(idx) = hud_idx
+            && pfds[idx].revents & libc::POLLIN != 0
+            && let Some(h) = hud.as_mut()
+        {
+            h.process_events();
+        }
+        sync_hud(&mut hud, &runtimes, config);
         executor.reap_ready();
     }
+}
+
+/// Run the Phase 2 headless path (wrapper kept for tests and callers).
+pub fn run_headless(
+    config_path: &Path,
+    config: &Config,
+    dry_run: bool,
+    verbose: bool,
+) -> Result<(), String> {
+    run_daemon(config_path, config, dry_run, verbose, true, false)
 }
 
 #[cfg(test)]
