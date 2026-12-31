@@ -1,9 +1,10 @@
 # PLAN.md — Touchpad Toolkit
 
 **Status:** Program specification (MVP + post-MVP scope). Phase 0 (documentation + Nix
-dev shell) is complete; no application code exists yet. This file owns behavior and
-design decisions; task ordering and verification evidence live in `ROADMAP.md`; working
-rules for agents live in `AGENTS.md`.
+dev shell) and Phase 1 (pure config/grammar/engine/trace core) are complete. Phases 2–5
+form the MVP and are gated on owner go-ahead; phases 6–8 are post-MVP. This file owns
+behavior and design decisions; task ordering and verification evidence live in
+`ROADMAP.md`; working rules for agents live in `AGENTS.md`.
 
 **Owner decisions locked in (2026-12-31):**
 
@@ -28,10 +29,10 @@ rules for agents live in `AGENTS.md`.
   fingers perform a gesture. Combinations are passive and part of the MVP engine.
   Arbitrary independent gestures on two disjoint finger groups at once are not promised;
   gate-anchored gestures are the supported form of "at the same time" detection.
-- **MVP:** libinput-gestures parity + spatial bindings + sequential/gate-anchored
-  combinations + TOML config + CLI + a basic HUD (touchpad-driven quick-actions dock and
-  live pad map) + an XEmbed systray item. A GUI configuration editor is the first
-  post-MVP feature (v2, Phase 5).
+- **MVP (Phases 1–5):** libinput-gestures parity + spatial bindings + sequential/
+  gate-anchored combinations + inline axes/popup + TOML config + CLI + HUD
+  (quick-actions dock, axis popup, live pad map) + XEmbed systray **and a graphical
+  configuration editor** opened from the tray **Configure…** (Phase 5).
 - **Power-user features that need capture** — continuous gestures such as a four-finger
   drag moving a floating window, plus modal layers, radial menus, command grids, and the
   touchpad numpad layer — are planned after the MVP (Phases 6–7). The numpad is low
@@ -96,12 +97,17 @@ scrolling, and native desktop gestures continue to come from the existing deskto
   tracked commented `config.toml` template, validated strictly with clear errors.
 - Single-instance guard, transactional config reload from the tray, clean signal/exit
   handling, async action children with no zombies, and documented failure behavior (§8).
-- Tests, private-Xvfb QA, measurable efficiency budgets, and real-desktop QA on the
-  owner's Qtile/picom session before MVP sign-off (§10–§11).
+- A **graphical configuration editor** (tray **Configure…**, Phase 5): a WM-managed X11
+  window built with the same direct-egui/EGL/X11 painter as the HUD, covering every TOML
+  setting — device/calibration, thresholds, visual pad-map zone editor, bindings,
+  sequential combinations, gate anchors, axes, docks, and HUD theme — with validation,
+  Apply / Save & Apply / Reload from file / Reset defaults, dirty-state guards, and
+  optional Auto save (§7.6).
+- Tests, private-Xvfb QA, measurable efficiency budgets, real-desktop QA (including the
+  GUI), and final MVP sign-off after Phase 5 on the owner's Qtile/picom session (§10–§11).
 
 ### Out of scope for the MVP (planned later; see §9)
 
-- GUI configuration editor / visual zone editor (Phase 5, first post-MVP feature).
 - Exclusive capture (`EVIOCGRAB`) or any feature that suppresses normal pointer input.
   Pointer/window dragging (including "four-finger drag moves the active floating window")
   and other capture-based continuous gestures are Phase 6. Passive inline axis controls
@@ -195,13 +201,14 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 
 | Concern | Decision |
 |---|---|
-| Language | Rust 1.99.1 (edition 2024), pinned by `rust-toolchain.toml` and `flake.lock`; Cargo 1.99.x; `Cargo.lock` committed |
+| Language | Rust 1.99.1 (edition 2024), pinned by `flake.lock`; Cargo 1.99.x; `Cargo.lock` committed |
 | Build/dev environment | Nix flake dev shell (`.envrc` = `use flake`), nixpkgs-unstable pinned in `flake.lock`; host-provided GPU drivers via `/run/opengl-driver` |
 | Input | `evdev` 0.13 raw `/dev/input/event*` reading; own protocol-B slot tracker and pure-Rust recognizer; no libinput/libevdev C linkage |
 | Config | TOML via `serde` 1 + `toml` 1.2, path/XDG handling via `confy` 2; tracked commented `config.toml` template; explicit `--config PATH` |
 | CLI | Hand-parsed subcommands/flags (no `clap`); help/version/usage exit code 2 |
 | X11 | Direct `x11rb` 0.14 (`randr`, `shape` features available) — no libX11 linkage |
 | HUD rendering | Direct `egui` 0.29.1 (`default-features = false`, `features = ["default_fonts"]`) with a thin custom X11/EGL/GLES3 painter adapted from fountain-of-colors; `khronos-egl` 6 + `glow` 0.18; no `eframe`/`egui-winit`/`egui-glow`/`winit`/`glutin`/`wgpu`/GTK |
+| Config UI (MVP, Phase 5) | WM-managed X11 settings window using the same direct `egui` 0.29.1 + thin X11/EGL/GLES3 painter as the HUD (§7.6); no eframe/egui-winit/GTK/extra event loop |
 | Tray | Native XEmbed icon + override-redirect popup menu on a polled `x11rb` connection (no D-Bus/StatusNotifier, no extra polling thread/GTK); Spleen 8×16 ASCII menu glyphs adapted from fountain-of-colors with notice |
 | Low-level OS | `rustix` 1 (event/fs/pipe/process/stdio/thread) + `libc` 0.2 for poll, locks, signals/process details; no async runtime |
 | Process model | One binary; single-threaded `poll(2)` loop; event-driven; no thread pool; actions are fire-and-forget child processes reaped via SIGCHLD |
@@ -222,11 +229,10 @@ explicit owner decision recorded in this file before code depends on it.
 ### 3.1 Nix development environment (Phase 0)
 
 `flake.nix` + `flake.lock` (nixpkgs-unstable rev `23bf3288…`, the same pin as
-fountain-of-colors), `.envrc`, `rust-toolchain.toml`, and `.gitignore` define the dev
-environment. `nix develop` (or `direnv allow`) provides:
+fountain-of-colors), `.envrc`, and `.gitignore` define the dev environment. `nix develop` (or `direnv allow`) provides:
 
-- Rust toolchain: `rustc` **1.99.1**, Cargo 1.99.x, `rustfmt`, `clippy`.
-  `rust-toolchain.toml` pins 1.99.1 for rustup users.
+- Rust toolchain: `rustc` **1.99.1**, Cargo 1.99.x, `rustfmt`, `clippy` (the Nix
+  flake is the single toolchain source of truth).
 - Build tools: `gcc`, `binutils`, `gnu make`, `pkg-config`, `gitMinimal`.
 - GL/EGL headers/libs: libglvnd `libGL` (`libEGL`, `libGLESv2` + headers); Mesa/GPU
   drivers come from the host through `/run/opengl-driver` (llvmpipe for private-Xvfb
@@ -279,7 +285,7 @@ around them.
 
 | Path | Responsibility |
 |---|---|
-| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | Pinned project, release profile, approved crates |
+| `Cargo.toml`, `Cargo.lock` | Pinned project, release profile, approved crates |
 | `config.toml` | Tracked commented default/reference configuration (§5) |
 | `src/main.rs` | Hand-parsed CLI, command dispatch, startup/exit codes |
 | `src/config.rs` | TOML schema, defaults, strict validation, `confy`/XDG paths, default-template writing |
@@ -292,10 +298,11 @@ around them.
 | `src/hud/mod.rs`, `src/hud/dock.rs`, `src/hud/axis.rs`, `src/hud/pad_map.rs` | HUD state/layout (pure) and X11/EGL/egui painter + overlay window lifecycle |
 | `src/hud/painter.rs` (name may be split) | Thin egui tessellation/font-atlas GLES3 painter adapted from fountain-of-colors |
 | `src/tray.rs`, `src/tray_font.rs` | XEmbed tray icon/menu on polled X11 connection; Spleen 8×16 glyphs with BSD-2-Clause notice if adapted |
+| `src/config_ui.rs` (Phase 5, MVP) | Managed egui settings-window lifecycle, two-pane preferences UI, pad-map zone editor, all config editors, validation/draft/apply/save/reload/reset logic, X11 input mapping and GLES3 painter reuse |
 | `src/session.rs` | Foreground event loop, timers, pause/reload, device lifecycle, signal self-pipe, single-instance lock |
 | `tests/` | Rust integration tests, trace fixtures, fake scripts, private-Xvfb/tray/hud shell helpers |
 
-Post-MVP `src/config_ui.rs` (Phase 5) reuses the egui painter and X11 backend; Wayland
+`src/config_ui.rs` (Phase 5, MVP) reuses the egui painter and X11 backend; Wayland
 backends are Phase 8. The exact module split may be adjusted in code if PLAN behavior is
 unchanged.
 
@@ -1238,11 +1245,14 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   glyph is the icon; menu text is drawn with Spleen 8×16 ASCII glyphs adapted from
   fountain-of-colors (BSD-2-Clause notice retained).
 - Left or right click opens the menu:
+  - **Configure…** (Phase 5, MVP): opens the settings window, or focuses/raises it if
+    already open (§7.6)
   - **Pause gestures** / **Resume gestures** (label reflects state)
   - **Reload config**
   - **Show pad map** / **Hide pad map**
   - **Quit**
-  (A **Configure…** item is added in Phase 5 above Reload once the GUI exists.)
+  (During Phases 1–4, before the Phase 5 GUI lands, Configure… is not shown; the final
+  MVP menu includes it.)
 - Pause semantics: entering pause cancels any pending/open control (dock or axis) without
   commit/update dispatch and stops binding, sequence, control, and top-centre HUD
   activity; raw contacts keep flowing to the pad map if visible; engines/sequence progress
@@ -1253,6 +1263,69 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   Closing/replacing the tray manager hides then re-docks the icon; Quit performs the
   normal clean shutdown. Menu actions are handled in the single event loop without
   blocking input.
+
+### 7.6 Graphical configuration editor (MVP, Phase 5)
+
+- **Invocation/lifecycle:** tray **Configure…** opens a normal WM-managed X11 window
+  (title `Touchpad Toolkit Settings`, class `touchpad-toolkit`, resizable default
+  **820×640**, minimum **680×520**) or focuses/raises it if already open. Closing the
+  window destroys its window/EGL surface/GL buffers while the daemon, HUD, and tray keep
+  running; Configure… recreates it. One instance; no extra process/thread. Quit/SIGTERM
+  closes it cleanly.
+- **Design:** two-pane preferences layout using direct `egui` 0.29.1 default widgets and
+  the existing `[hud]` Catppuccin-like colours (base/mantle/surface/border/text/muted/
+  accent); left sidebar navigation, right scrollable pane, sticky footer with status
+  (`No unsaved changes` / `Unsaved changes` / `Saved, not applied`), validation message,
+  and buttons in priority order **Save & Apply**, **Apply**, **Close**, **Reload from
+  file**, **Reset defaults**, and an **Auto save** toggle (off by default, session-local).
+  Dirty Reset/Reload/Close (button or WM close) use inline discard confirmation; text
+  entry supports backspace/delete/select-all/arrows/Home/End/Tab/Escape. Exact visual
+  polish is finalized in Phase 5, with fountain-of-colors `PLAN.md` §6.5 as the UX
+  reference.
+- **Pages and controls (must cover every TOML setting):**
+  - **Device & Pad** — `device.mode` (`auto`/`all`/`name`/`path`) with name/path fields,
+    `swap_xy`/`invert_*`, fallback `width_mm`/`height_mm` (read-only detected values when
+    `list` data is available); interactive **pad-map zone editor** showing the pad
+    rectangle, all zones and draggable/resizable rectangles, add/delete/rename, and exact
+    percentage fields with live validation.
+  - **Engine** — all `[engine]` thresholds/slops/holds/timeout with ranges and units.
+  - **Bindings** — table of bindings (name, gesture string with live grammar validation,
+    `zone`/`end_zone` pickers, `gate_zone`/`gate_fingers`, command), add/remove/reorder.
+  - **Sequences** — list of `[[sequences]]` with name, `window_ms`, command, and ordered
+    step editors (each step: gesture + zone/end-zone/gate fields, add/remove/reorder
+    within 2–6 steps).
+  - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode
+    absolute/relative, step_pct, invert, label, overlay toggle, command.
+  - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
+    label/command rows (1–12).
+  - **HUD Theme** — all `[hud]` geometry fields plus colour swatches/pickers and live
+    hex validation for every colour.
+  - **Advanced / Raw TOML** — read-only view of the effective canonical TOML and an
+    editable raw view for power users; switching back re-validates and surfaces errors.
+- **Shared validation:** the window calls the same `config.rs` parser/validator as
+  `check`. Invalid fields show inline errors preserving the typed text; Apply/Save are
+  blocked while any error exists (no silent clamp/fallback, no partial invalid config).
+  Unknown zones, duplicate names, collection bounds, and cross-field rules are reported
+  exactly as `check` does.
+- **Apply/Save semantics:** edits change only an in-memory draft. **Apply** validates the
+  draft, commits it as the active config, and transactionally reloads the running
+  session (same rules as tray Reload: pre-open new devices, swap, cancel controls/clear
+  sequences, preserve pause and pad-map state) without writing the file. **Save & Apply**
+  writes the validated config to the active config path first, then applies. **Reload
+  from file** discards the draft and re-reads the active path (invalid file shows an
+  error, active session unchanged). **Reset defaults** loads the tracked default template
+  into the draft (not written until Save/Apply). **Auto save** validates after each edit
+  and writes valid warning-free drafts to the active path without recreating the session
+  (`Saved, not applied` until Apply); invalid drafts are blocked and leave the file
+  untouched. Successful Save/Reload updates the saved snapshot and footer pill. Closing
+  writes nothing unless Auto save is on.
+- **Backend/footprint:** no new GUI framework or crates: same direct `egui` 0.29.1,
+  `x11rb`, `khronos-egl`, `glow`, `rustix` stack as the HUD. The settings window has its
+  own X11 connection/EGL surface/font-atlas texture and adds its polled fd only while
+  open; it repaints on input/explicit request (no 60 fps loop), has zero added idle CPU
+  when closed, and releases window/GL resources on close. It shares the previously
+  approved egui-linked binary footprint; Phase 5 measures closed/open PSS/FD/binary impact
+  and records it in ROADMAP before locking budgets.
 
 ---
 
@@ -1314,18 +1387,6 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 These are planned directions, not MVP promises. Each phase re-opens `PLAN.md` before
 implementation and needs owner go-ahead.
 
-- **Phase 5 — v2 configuration GUI (first post-MVP feature).** Tray **Configure…** opens
-  or focuses one WM-managed X11 settings window using the existing egui/X11/EGL painter
-  (no new GUI framework). Two-pane preferences UI: device/calibration, engine thresholds
-  (including gate drift), visual pad-map zone editor with draggable rectangles, bindings
-  table (gate-zone/fingers pickers, validated gesture strings, command fields), sequences
-  editor (ordered steps with per-step matchers and window), axes editor (zone, axis,
-  fingers, mode, step, invert, label, overlay, command), docks/items editor, HUD theme,
-  Apply/Save & Apply/Reload/Reset/Close with dirty-state guards, validation messages, and
-  write-back to the same TOML schema. Apply reloads the session transactionally; Auto save
-  optional. Editing covers everything in the TOML config — no hidden second config. Deep
-  UI details will be specified at phase opening (fountain-of-colors §6.5 is the
-  UX/technical reference).
 - **Phase 6 — Exclusive capture and pointer/window dragging.** Introduce explicitly
   configured consuming modes that call `EVIOCGRAB` only while active, with guaranteed
   ungrab on every exit/error path and verified handling of stale desktop touch state.
@@ -1384,6 +1445,13 @@ implementation and needs owner go-ahead.
 - **HUD/headless egui tests:** headless `egui::Context` runs validate dock/axis-popup/
   pad-map layout, selection highlight, slider fill/label/percentage, label clipping,
   overflow fit, theme changes, and paint only when model changes.
+- **Config-window tests (Phase 5, MVP):** headless `egui::Context` tests drive every
+  control/page mapping (device/zone editor/bindings/sequences/axes/docks/HUD/raw TOML),
+  draft/validation/Apply/Save & Apply/Reload/Reset/Close/Auto-save state transitions, and
+  file writes (temp paths only). Private-Xvfb `tests/config-ui-xvfb.sh` verifies the tray
+  Configure… managed window, geometry/class/type, edits, dirty-state guards, apply/reload,
+  session restart, resource/FD/window cleanup on close and Quit/SIGTERM, and closed-UI
+  zero idle CPU. Real-GPU memory/binary impact measured in Phase 5.
 - **Private-Xvfb scripts (never the live display):** explicit
   `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` opt-in. Verify managed/
   override window properties (ARGB depth, override-redirect, skip-taskbar/pager, above/
@@ -1399,8 +1467,9 @@ implementation and needs owner go-ahead.
   zone appearing above normal/fullscreen windows and committing the highlighted item,
   gate-anchored and sequential combos with marker scripts, bottom-edge relative/absolute
   and side-edge axis popups using harmless marker commands (real volume/brightness only
-  with owner permission), pad map showing zones/live contacts, pause/reload/quit cleanup,
-  overlay performance. Never run tests that synthesize keystrokes/window actions on the
+  with owner permission), pad map showing zones/live contacts, the Phase 5 config window
+  opened from tray Configure… (edit/zone-drag/apply/save/reload/reset/close), and
+  pause/reload/quit cleanup, overlay performance. Never run tests that synthesize keystrokes/window actions on the
   live desktop without owner permission; restore state and leave no test processes/
   windows/devices.
 - **Wayland/post-MVP phases:** only tick with a real session/feature verification; record
@@ -1468,15 +1537,19 @@ ready; overlay latency from engine event to mapped/HUD update.
 - 10-minute active soak (touches/overlay toggles/reloads): stable RSS/PSS, FDs return to
   baseline, no zombies/leftover windows. Budgets missed are findings to fix or bring to
   the owner for an explicit PLAN revision.
+- Settings window (Phase 5): zero added steady CPU/FDs/GL objects while closed; open idle
+  repaints only on demand; record PSS/Private_Dirty and binary impact with the egui stack
+  already linked, and lock or adjust budgets with the owner before Phase 5 sign-off. On
+  Xvfb/llvmpipe these numbers are geometry/behavior evidence only.
 
 ### 10.4 Known MVP limitations (documented in README)
 
-No GUI config editor (hand-edit TOML; pad map/popups help configure zones), no exclusive
-capture or pointer/window dragging, no layers/radial menus/numpad, no Wayland, no clicks
-on HUD widgets, primary monitor only, protocol-B touchpads only, tracks only first device
-on pad map with `mode="all"`, labels depend on egui default fonts (non-Latin glyph
-coverage may be limited), overlay transparency requires a compositor, device loss is
-fatal (restart to recover), and command output is not captured. Normal gestures,
+No exclusive capture or pointer/window dragging, no layers/radial menus/numpad, no
+Wayland, no clicks on HUD widgets (the settings window is mouse/keyboard-operated; HUD
+overlays remain click-through), primary monitor only, protocol-B touchpads only, tracks
+only first device on pad map with `mode="all"`, labels depend on egui default fonts
+(non-Latin glyph coverage may be limited), overlay transparency requires a compositor,
+device loss is fatal (restart to recover), and command output is not captured. Normal gestures,
 combos, and dock/axis manipulation move the pointer as a side effect of passive reading.
 Simultaneous combinations are gate-anchored gestures only (one active gesture per contact
 sequence; no arbitrary concurrent gesture groups or multi-zone placement chords).
@@ -1490,9 +1563,11 @@ brightness backends — commands/scripts you configure perform those effects.
 
 ## 11. MVP sign-off
 
-The X11 MVP is signed off only when: all Phase 1–4 roadmap items are ticked with real
-evidence; unit/integration/private-Xvfb scripts pass after final changes; `cargo fmt
---check`, `cargo clippy -- -D warnings`, `cargo test`, and release build are clean;
-budgets in §10.3 are measured on real hardware and locked; real-desktop QA (owner
-permission) passes the §10.2 checklist; README/PLAN/ROADMAP/AGENTS agree with actual
-behavior; and no unapproved crates or files outside the repo/app config are present.
+The X11 MVP is signed off only when: all Phase 1–5 roadmap items (including the graphical
+configuration editor) are ticked with real evidence; unit/integration/private-Xvfb
+scripts pass after final changes; `cargo fmt --check`, `cargo clippy -- -D warnings`,
+`cargo test`, and release build are clean; budgets in §10.3 (including settings-window
+impact) are measured on real hardware and locked; real-desktop QA (owner permission)
+passes the §10.2 checklist including the config window opened from the tray;
+README/PLAN/ROADMAP/AGENTS agree with actual behavior; and no unapproved crates or files
+outside the repo/app config are present.

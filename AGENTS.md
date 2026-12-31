@@ -20,8 +20,9 @@ repository. Read it together with `PLAN.md` and `ROADMAP.md` before touching any
 - `PLAN.md` stays a **spec**, not a task tracker. `ROADMAP.md` stays a **checklist**, not a
   place to define behavior. Put behavior in `PLAN.md`; link roadmap items to plan
   sections when useful.
-- Phase 0 (docs + Nix dev shell) is done. Application code starts only when the owner
-  explicitly opens Phase 1; subsequent phases open only with explicit owner go-ahead.
+- Phase 0 (docs + Nix dev shell) and Phase 1 (pure core) are done. Application code for
+  each subsequent phase (Phases 2–5 are MVP, including the Phase 5 GUI editor; Phases
+  6–8 are post-MVP) starts only when the owner explicitly opens that phase.
 
 ## 2. Non-negotiable rules
 
@@ -47,7 +48,7 @@ repository. Read it together with `PLAN.md` and `ROADMAP.md` before touching any
   transparent HUD pixels, `libEGL` + GPU driver, `/bin/sh`; optional user tools such as
   `xdotool`/`wmctrl` for configured commands.
 - **X11 first; Wayland later.** X11 is the only supported backend through the MVP and
-  Phases 5–7. Wayland is Phase 8 and must stay behind input/output/tray backend
+  Phases 6–7. Wayland is Phase 8 and must stay behind input/output/tray backend
   boundaries; do not add Wayland crates before that phase opens. GNOME/Mutter may remain
   unsupported for overlays.
 - **Passive by default; capture only with a spec.** Normal operation reads evdev
@@ -66,10 +67,11 @@ repository. Read it together with `PLAN.md` and `ROADMAP.md` before touching any
 - **Scope guard for the MVP.** libinput-gestures parity + zones/bindings + sequential
   combinations + gate-anchored (simultaneous) combinations + inline axis controls
   (absolute/relative zone sliders, edge scroll/seek/brightness/volume) + TOML + CLI +
-  quick-actions dock + axis popup + pad map + XEmbed tray. The GUI editor (Phase 5),
-  exclusive-grab pointer/window dragging (Phase 6), layers/arbitrary concurrent gesture
-  groups/radial menus/command grids/numpad/hardware LED (Phase 7), and Wayland (Phase 8)
-  are not MVP features. Do not smuggle them in.
+  quick-actions dock + axis popup + pad map + XEmbed tray + the graphical configuration
+  editor opened from tray Configure… (Phase 5). Exclusive-grab pointer/window dragging
+  (Phase 6), layers/arbitrary concurrent gesture groups/radial menus/command grids/numpad/
+  hardware LED (Phase 7), and Wayland (Phase 8) are not MVP features. Do not smuggle
+  them in.
 - **License/reference hygiene.** `libinput-gestures` is GPL-3.0-or-later and is a
   **behavioral reference only** — never copy its code, comments, or config text. The
   owner's `../fountain-of-colors` repo may be used as an architectural/pattern reference
@@ -193,11 +195,20 @@ the shell or add tools to the shell without a PLAN update/owner approval.
   temp dir) verifying dock/reparent, menu clicks (Pause/Resume, Reload valid+invalid,
   Show/Hide pad map, Quit), tray disappearance/reappearance, and cleanup; the owner's
   polybar tray is checked only in authorized live QA.
+- **Config-window tests (Phase 5, MVP):** headless `egui::Context` tests drive every
+  page/control mapping (device/zone editor, bindings, sequences, axes, docks, HUD theme,
+  raw TOML) and draft/validation/Apply/Save & Apply/Reload/Reset/Close/Auto-save state
+  transitions with temp-dir writes only. Private-Xvfb `tests/config-ui-xvfb.sh` verifies
+  the tray Configure… managed window lifecycle, edits, dirty guards, apply/session
+  reload, resource/FD/window cleanup on close and Quit/SIGTERM, and zero idle CPU when
+  closed; no eframe/winit/GTK/extra event loop. Real-GPU memory/binary impact is measured
+  in Phase 5, never claimed from Xvfb.
 - **Real-desktop QA (owner permission required):** real touchpad gestures, tray in
   polybar, quick-actions dock and axis popups above normal/fullscreen windows, pad map,
-  gate/sequence combos, pause/reload/quit, cleanup, and performance budgets. Use harmless
-  marker scripts for combos/axes during tests; only exercise real volume/brightness/key
-  actions with owner permission. Never create Qtile groups or change desktop config;
+  gate/sequence combos, the Phase 5 config window from tray Configure… (edit/drag zones/
+  apply/save/reload/reset/close), pause/reload/quit, cleanup, and performance budgets. Use
+  harmless marker scripts for combos/axes during tests; only exercise real volume/
+  brightness/key actions with owner permission. Never create Qtile groups or change desktop config;
   restore focus/workspace and close test windows afterwards. Xvfb/llvmpipe results are
   never a substitute for real-GPU budgets.
 - **Performance evidence:** measure real-session 60 s idle and active samples with
@@ -326,6 +337,11 @@ the shell or add tools to the shell without a PLAN update/owner approval.
   tray-owner changes. Pause cancels/hides docks and axis popups, resets engines/sequence
   progress, and requires an all-up frame after Resume; pad map keeps showing raw
   contacts while paused.
+- Settings window (Phase 5 MVP): reuse the HUD's direct egui/X11/EGL stack only (no
+  eframe/egui-winit/GTK); normal WM-managed window with its own polled fd/EGL surface
+  only while open; editing changes a draft, writes nothing without Save/Save & Apply/
+  Auto save, validates with the same `config.rs` rules, and Apply reuses the transactional
+  session reload path. Closed window adds zero steady CPU/FDs/GL objects.
 - Reload is transactional: validate then prepare new devices before swapping; failure at
   any step leaves the old config/session intact. Preserve pause and pad-map visibility;
   cancel docks/axes without commit/update dispatch and clear partial sequence progress.
@@ -361,7 +377,7 @@ the shell or add tools to the shell without a PLAN update/owner approval.
 - `config.toml` — tracked annotated default/reference config; generated XDG defaults are
   copies of it. `README.md` shows the common fields/examples.
 - Development environment (already present): `flake.nix`, `flake.lock`, `.envrc`,
-  `rust-toolchain.toml`, `.gitignore` — Nix dev shell with Rust 1.99.1, EGL/GLES3/X11
+  `.gitignore` — Nix dev shell with Rust 1.99.1, EGL/GLES3/X11
   headers/libs, Xvfb/xwininfo/xprop/xrandr/xdpyinfo/xdotool/wmctrl/xwd/evtest; host
   `/dev/input`, `/dev/uinput`, `/run/opengl-driver`. Use `nix develop -c <cmd>`; never
   assume host dev packages.
@@ -384,8 +400,10 @@ the shell or add tools to the shell without a PLAN update/owner approval.
   - `src/session.rs` — event loop, timers, pause/reload, signals, single-instance lock.
   - `tests/` — Rust integration tests, trace fixtures, fake scripts, private-Xvfb/tray/HUD
     shell helpers.
-  - Later phases: `src/config_ui.rs` (Phase 5), capture/continuous gesture modules
-    (Phase 6), layers/widgets (Phase 7), Wayland backends (Phase 8).
+  - `src/config_ui.rs` — Phase 5 (MVP) egui settings window: lifecycle, pages/controls,
+    pad-map zone editor, draft/validation/apply/save/reload logic, X11/GLES3 backend reuse.
+  - Later phases: capture/continuous gesture modules (Phase 6), layers/widgets (Phase 7),
+    Wayland backends (Phase 8).
 - Runtime/build outputs: `target/`, `qa-out/`, `tests/tmp/` (ignored); user config in
   XDG config dir; no other persistent runtime files.
 
