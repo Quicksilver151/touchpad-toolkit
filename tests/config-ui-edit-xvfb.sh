@@ -9,11 +9,12 @@ for tool in Xvfb xdotool xwininfo xdpyinfo cc awk; do
 done
 [[ -x "$BIN" ]] || { echo "Missing binary $BIN (run cargo build --release)" >&2; exit 1; }
 tmp="$(mktemp -d)"
-xvfb_pid=""; owner_pid=""; app_pid=""
+xvfb_pid=""; owner_pid=""; app_pid=""; clip_pid=""
 cleanup() {
   set +e
   [[ -n "$app_pid" ]] && kill -TERM "$app_pid" 2>/dev/null; wait "$app_pid" 2>/dev/null
   [[ -n "$owner_pid" ]] && kill "$owner_pid" 2>/dev/null; wait "$owner_pid" 2>/dev/null
+  [[ -n "$clip_pid" ]] && kill "$clip_pid" 2>/dev/null; wait "$clip_pid" 2>/dev/null
   [[ -n "$xvfb_pid" ]] && kill "$xvfb_pid" 2>/dev/null; wait "$xvfb_pid" 2>/dev/null
   rm -rf "$tmp"
 }
@@ -39,6 +40,64 @@ cc "$tmp/fake_tray.c" -lX11 -o "$tmp/fake_tray"
 owner_pid=$!
 for _ in $(seq 1 80); do grep -q READY "$tmp/tray.out" && break; sleep 0.05; done
 grep -q READY "$tmp/tray.out" || fail "fake tray not ready"
+
+# Minimal CLIPBOARD owner serving UTF8_STRING/TARGETS to test external paste.
+cat > "$tmp/clip_owner.c" <<'C'
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#include <string.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+    if (argc < 2) return 1;
+    Display *d = XOpenDisplay(NULL);
+    if (!d) return 1;
+    Window w = XCreateSimpleWindow(d, RootWindow(d, 0), 0, 0, 1, 1, 0, 0, 0);
+    Atom clip = XInternAtom(d, "CLIPBOARD", False);
+    Atom utf8 = XInternAtom(d, "UTF8_STRING", False);
+    Atom targets = XInternAtom(d, "TARGETS", False);
+    XSetSelectionOwner(d, clip, w, CurrentTime);
+    XSync(d, False);
+    printf("READY\n"); fflush(stdout);
+    for (;;) {
+        XEvent ev;
+        XNextEvent(d, &ev);
+        if (ev.type == SelectionClear) return 0;
+        if (ev.type != SelectionRequest) continue;
+        XSelectionRequestEvent *r = &ev.xselectionrequest;
+        Atom property = r->property ? r->property : r->target;
+        Atom type = None;
+        int format = 8;
+        const unsigned char *data = (const unsigned char *)argv[1];
+        int n = (int)strlen(argv[1]);
+        Atom list[3];
+        if (r->target == targets) {
+            list[0] = targets; list[1] = utf8; list[2] = XA_STRING;
+            type = XA_ATOM; format = 32; data = (unsigned char *)list; n = 3;
+        } else if (r->target == utf8 || r->target == XA_STRING) {
+            type = r->target == utf8 ? utf8 : XA_STRING;
+        } else {
+            property = None;
+        }
+        if (property != None) {
+            XChangeProperty(d, r->requestor, property, type, format, PropModeReplace, data, n);
+        }
+        XEvent reply = {0};
+        reply.xselection.type = SelectionNotify;
+        reply.xselection.requestor = r->requestor;
+        reply.xselection.selection = r->selection;
+        reply.xselection.target = r->target;
+        reply.xselection.property = property;
+        reply.xselection.time = r->time;
+        XSendEvent(d, r->requestor, False, NoEventMask, &reply);
+        XFlush(d);
+    }
+}
+C
+cc "$tmp/clip_owner.c" -lX11 -o "$tmp/clip_owner"
+"$tmp/clip_owner" "from-clipboard" >"$tmp/clip.out" 2>"$tmp/clip.err" &
+clip_pid=$!
+for _ in $(seq 1 80); do grep -q READY "$tmp/clip.out" && break; sleep 0.05; done
+grep -q READY "$tmp/clip.out" || fail "clipboard owner not ready"
 
 "$BIN" --config "$tmp/config.toml" run --dry-run >"$tmp/app.out" 2>>"$tmp/app.err" &
 app_pid=$!
@@ -95,6 +154,22 @@ sleep 0.3
 xwininfo -id "$win" | grep -q 'Width: 820' || fail "settings window did not resize"
 xwininfo -id "$win" | grep -q 'Height: 1000' || fail "settings window did not grow"
 
+# Popup opacity animation/repaint deadlines must play without continuous input:
+# open the Device selection ComboBox, then idle and require new painted frames.
+before=$(grep -c '^UI_RECT ' "$tmp/app.err")
+xdotool mousemove --sync 400 250
+sleep 0.15
+xdotool mousedown 1
+sleep 0.08
+xdotool mouseup 1
+sleep 0.08
+mid=$(grep -c '^UI_RECT ' "$tmp/app.err")
+sleep 0.55
+after=$(grep -c '^UI_RECT ' "$tmp/app.err")
+[[ "$after" -gt "$mid" ]] || fail "animation repaint stalled while idle (before=$before mid=$mid after=$after)"
+xdotool key Escape
+sleep 0.2
+
 # Navigate to Bindings and add a binding via real mouse click.
 click_ui nav-bindings
 wait_rect add-binding
@@ -102,28 +177,58 @@ wait_rect delete-binding-4
 click_ui add-binding
 wait_rect delete-binding-5
 
-# Save & Apply writes the added binding (binding-6) and applies it to the session.
+# New binding name is focused + fully selected: external CLIPBOARD paste replaces it.
+sleep 0.2
+xdotool key ctrl+v
+sleep 0.5
+
+# Save & Apply writes the pasted binding name and applies it to the session.
 click_ui save-apply
 for _ in $(seq 1 80); do grep -q 'configuration applied from settings window' "$tmp/app.err" && break; sleep 0.05; done
 grep -q 'configuration applied from settings window' "$tmp/app.err" || fail "Save & Apply did not apply"
-grep -q 'name = "binding-6"' "$tmp/config.toml" || fail "Save & Apply did not write binding-6"
-grep -q 'command = "true"' "$tmp/config.toml" || fail "Save & Apply did not write command"
+grep -q '^name = "from-clipboard"' "$tmp/config.toml" || fail "external clipboard paste did not replace the selected binding name"
+grep -q '^command = "true"' "$tmp/config.toml" || fail "Save & Apply did not write command"
 
-# Add a second binding (draft now dirty), then Reload -> confirm -> reload.
+# Add another binding: type, Ctrl+A, Ctrl+C, overwrite, Ctrl+A, Ctrl+V copies it back.
 wait_rect delete-binding-5
 click_ui add-binding
 wait_rect delete-binding-6
+sleep 0.2
+xdotool type --delay 25 "copy-src"
+sleep 0.2
+xdotool key ctrl+a
+sleep 0.1
+xdotool key ctrl+c
+sleep 0.25
+xdotool type --delay 25 "overwrite"
+sleep 0.2
+xdotool key ctrl+a
+sleep 0.1
+xdotool key ctrl+v
+sleep 0.5
+click_ui save-apply
+for _ in $(seq 1 80); do [[ "$(grep -c 'configuration applied from settings window' "$tmp/app.err")" -ge 2 ]] && break; sleep 0.05; done
+grep -q '^name = "copy-src"' "$tmp/config.toml" || fail "Ctrl+C/Ctrl+V copy-src binding not saved"
+if grep -q '^name = "overwrite"' "$tmp/config.toml"; then fail "overwrite name unexpectedly saved"; fi
+
+# Add a third binding (draft now dirty), then Reload -> confirm -> reload.
+wait_rect delete-binding-6
+click_ui add-binding
+wait_rect delete-binding-7
 sleep 0.15
+xdotool type --delay 25 "dirty-bind"
+sleep 0.2
 click_ui reload
 wait_rect confirm
 click_ui confirm
-# Confirm discard/reload; the refreshed draft must have 6 bindings (no index 6).
-wait_frame_state delete-binding-6 delete-binding-5
+# Confirm discard/reload; refreshed draft has 7 bindings (no index 7).
+wait_frame_state delete-binding-7 delete-binding-6
+if grep -q '^name = "dirty-bind"' "$tmp/config.toml"; then fail "Reload wrote dirty draft"; fi
 
 # Reset defaults (draft clean after reload, so no confirmation): defaults have 5 bindings.
 click_ui reset
 wait_frame_state delete-binding-5 delete-binding-4
-grep -q 'name = "binding-6"' "$tmp/config.toml" || fail "Reset must not write the file"
+grep -q '^name = "copy-src"' "$tmp/config.toml" || fail "Reset must not write the file"
 
 # Dirty Close -> confirm -> settings window closes; daemon and tray keep running.
 click_ui close
