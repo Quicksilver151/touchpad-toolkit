@@ -74,7 +74,7 @@ built around **absolute position detection**.
 | One anchor finger in `bottom-left` while two fingers swipe left | Run a gated command; the anchor must stay in its zone within 10 mm, otherwise the normal 3-finger binding applies |
 | Bottom-edge horizontal drag | Vertical scrolling via `xdotool click --repeat {steps} 5/4`, or any script |
 | Bottom-edge 3-finger horizontal drag | Seek media to `{value_pct}` (absolute) or by `{delta_pct}` (relative), with a optional "Seek" popup |
-| Left-edge / right-edge vertical drag | Brightness / volume via `brightnessctl` / `pactl` (top = high, with popup) |
+| Left-edge / right-edge vertical drag | Brightness / volume via `brightnessctl` / `wpctl` (top = high, with popup) |
 
 The first three rows are enabled in the default [`config.toml`](config.toml). Combo,
 gate, axis, seek, brightness, and volume examples are commented templates ready to
@@ -106,7 +106,7 @@ enable.
   └───────┬────────┘        └──────────────────────────┘   └─────────────────────┘
           │ async children (reaped)     click-through X11 overlays, above windows
           ▼
-  xdotool · wmctrl · brightnessctl · pactl · your scripts
+  xdotool · wmctrl · brightnessctl · wpctl · your scripts
 
   ┌────────────────────────── XEmbed systray ───────────────────────────────┐
   │  Pause/Resume gestures · Reload config · Show/Hide pad map · Quit       │
@@ -130,9 +130,9 @@ desktop stack; it does not replace libinput, the window manager, or your cursor.
 - `libX11` for the settings window's keyboard/XIM text input (already present on X11 desktops).
 - An XEmbed system tray host for the tray icon (for example polybar's tray).
 - `/bin/sh` and whatever commands/tools you configure: `xdotool`, `wmctrl`,
-  `brightnessctl`, `pactl`, media scripts, or your own scripts. These are not bundled;
+  `brightnessctl`, `wpctl`, media scripts, or your own scripts. These are not bundled;
   the toolkit itself only runs the commands you write. The default config enables
-  left-edge **Brightness** (`brightnessctl`) and right-edge **Volume** (`pactl`) axes.
+  left-edge **Brightness** (`brightnessctl`) and right-edge **Volume** (`wpctl`) axes.
 
 ## Build
 
@@ -215,8 +215,8 @@ timeout_ms = 1500        # 0 = no timeout for non-hold gestures
 
 [zones]
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }      # percentages of the calibrated pad
-left-edge = { rect = [0.0, 0.0, 10.0, 100.0] }
-right-edge = { rect = [90.0, 0.0, 10.0, 100.0] }
+left-edge = { rect = [0.0, 12.0, 10.0, 76.0] }
+right-edge = { rect = [90.0, 12.0, 10.0, 76.0] }
 
 [hud]
 item_width = 132.0
@@ -263,7 +263,7 @@ step_pct = 1.0
 invert = true
 label = "Volume"
 overlay = true
-command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
 [[docks]]
 name = "quick-actions"
@@ -364,7 +364,7 @@ step_pct = 1.0
 invert = true
 label = "Volume"
 overlay = true
-command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
 # Bottom-edge three-finger drag -> absolute media seek with popup
 [[axes]]

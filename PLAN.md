@@ -601,9 +601,9 @@ items = [
 # [[axes]] (absolute/relative zone controls, §6.5). See config.toml for commented examples.
 ```
 
-Defaults are chosen for the owner's Qtile setup: active `left-edge`/`right-edge` zones
-with `Brightness` (`brightnessctl set {value_pct}%`) and `Volume`
-(`pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%`) side-edge axes are included by
+Defaults are chosen for the owner's Qtile setup: active `left-edge`/`right-edge` zones inset away from the
+corners (`y 12..88%`) with `Brightness` (`brightnessctl set {value_pct}%`) and `Volume`
+(`wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`) side-edge axes are included by
 default; three-finger swipes send
 `super+Left/Right/Up/Down`; a four-finger tap sends `super+Escape`; three fingers landing
 in the top 12% of the pad open the quick-actions dock (which takes precedence over
@@ -1063,7 +1063,7 @@ signed steps, independent of absolute position.
 - A seek-style relative command can pass `{delta_pct}` to a script (e.g. interpret the
   signed percent as percent of the media duration); an absolute seek command can pass
   `{value_pct}`. Brightness/volume popups use absolute axes with `{value_pct}` (e.g.
-  `brightnessctl set {value_pct}%`, `pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%`).
+  `brightnessctl set {value_pct}%`, `wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`).
   These tools/scripts are user-configured commands; the toolkit injects no keys or media
   controls itself.
 
@@ -1156,13 +1156,13 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   `step_pct = 0.5`, `overlay = true`, `label = "Seek"`, command calling a user script
   with `{value_pct}`; touching at 70% emits 70.00 immediately and sliding to 72% emits a
   +2.00 delta, with a small top-centre popup slider while fingers remain down.
-- `brightness`: zone `left-edge = [0, 0, 10, 100]`%, `axis = "y"`, `fingers = 1`,
+- `brightness`: zone `left-edge = [0, 12, 10, 76]`%, `axis = "y"`, `fingers = 1`,
   `mode = "absolute"`, `step_pct = 1.0`, `invert = true`, `overlay = true`, `label =
   "Brightness"`, command `brightnessctl set {value_pct}%`; touching near the top of the
   left edge emits ~99–100%, near the bottom ~1–0%.
-- `volume`: zone `right-edge = [90, 0, 10, 100]`%, `axis = "y"`, `fingers = 1`,
+- `volume`: zone `right-edge = [90, 12, 10, 76]`%, `axis = "y"`, `fingers = 1`,
   `mode = "absolute"`, `step_pct = 1.0`, `invert = true`, `overlay = true`, `label =
-  "Volume"`, command `pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%`; sliding up the
+  "Volume"`, command `wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`; sliding up the
   right edge raises the volume and the popup shows the current percentage.
 
 ---
@@ -1369,11 +1369,14 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     shortcuts: Ctrl+A select-all, Ctrl+C/X copy/cut to the X11 `CLIPBOARD` selection,
     Ctrl+V paste from `CLIPBOARD` (including clipboard-history managers that own the
     selection), Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y undo/redo, Unicode/UTF-8 character entry, and
-    arrow/Home/End/Backspace/Delete/Tab/Escape. Keyboard events are read on a second
-    `libX11` connection bound to the settings window; `XOpenIM`/`XCreateIC` with
-    `XIMPreeditNothing | XIMStatusNothing` and `Xutf8LookupString`/`XFilterEvent` provide
-    XIM input-method support (mozc/fcitx/ibus via XIM), with graceful fallback to
-    `XLookupString`/keysym mapping when no IM server is available. The window owns the
+    arrow/Home/End/Backspace/Delete/Tab/Escape. Key events arrive through the primary
+    `x11rb` connection (so typing never depends on WM focus/event selection on another
+    connection) and are forwarded into a second `libX11` connection's XIM input context:
+    `XOpenIM`/`XCreateIC` with `XIMPreeditNothing | XIMStatusNothing`, synthesized
+    `XKeyEvent` + `XFilterEvent`/`Xutf8LookupString`, and draining XIM protocol events on
+    the Xlib fd. This provides XIM input-method support (mozc/fcitx/ibus via XIM), with
+    graceful fallback to the `x11rb` keymap/Unicode mapping whenever no IC exists or XIM
+    returns no translation. Clipboard/edit shortcuts bypass XIM. The window owns the
     `CLIPBOARD` selection while copied text is active and answers `TARGETS`/
     `UTF8_STRING`/`STRING` `SelectionRequest`s; paste requests conversion from the
     current owner asynchronously via `SelectionNotify`. Both X11 fds are polled.
@@ -1556,7 +1559,7 @@ implementation and needs owner go-ahead.
   sequential combinations, docks, absolute/relative axes) verify exact outputs and
   commands. `replay --dry-run` on the default config must yield the default worked
   outcomes of §6.6; real command execution tests use fake shell scripts that append to
-  temp files (never xdotool/wmctrl/pactl/brightnessctl on the live display).
+  temp files (never xdotool/wmctrl/wpctl/brightnessctl on the live display).
 - **CLI/integration tests:** `init`, `check`, `list`, `replay`, help/version, bad usage
   (exit 2), missing/invalid config (exit 1), default config creation, lock contention, no
   execution in dry-run. Child spawn/reap tests prove no zombies and no event-loop
