@@ -389,7 +389,7 @@ unchanged.
 
 ```text
 touchpad-toolkit [--help] [--version]
-touchpad-toolkit [--config PATH] run    [--headless] [--dry-run] [--verbose]
+touchpad-toolkit [--config PATH] run    [--headless] [--show-pad-map] [--dry-run] [--verbose]
 touchpad-toolkit [--config PATH] list
 touchpad-toolkit [--config PATH] check
 touchpad-toolkit [--config PATH] init   [--force]
@@ -409,8 +409,10 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   dispatch, reload/pause/tray events, and child exit statuses (not raw frames).
   `--dry-run` runs the complete daemon and HUD but logs commands instead of executing
   them. `--headless` disables X11, tray, HUD, and pad map; gestures, sequences, axes, and
-  docks still execute (dock commits and axis updates run commands with no visual). A
-  plain `run` has neither `--headless` nor `--dry-run` set.
+  docks still execute (dock commits and axis updates run commands with no visual).
+  `--show-pad-map` (non-headless only) starts with the pad map visible (debug/Phase 3
+  hook until tray toggling in Phase 4). A plain `run` has neither `--headless` nor
+  `--dry-run` set.
 - `list`: does not require a config; prints one line per touchpad candidate with device
   path, evdev name, supported/unsupported reason, axis ranges, resolution or fallback
   dimensions, and protocol-B status. Exits 0 even if zero devices are found (prints a
@@ -1158,16 +1160,17 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 ### 7.1 Overlay windows and rendering
 
-- The HUD consists of click-through, always-on-top, override-redirect ARGB windows on the
-  primary RandR monitor: one top-centre popup slot (quick-actions dock or overlay-enabled
-  axis slider; only the most recently opened active popup is shown there) and the pad map
-  at top-right. All are styled as manager-independent HUDs: no focus on map, no taskbar/
-  pager entry, sticky across Qtile groups/desktops, and an **empty XShape input region**
-  so all pointer input passes through to windows beneath. When shown they are stacked
-  above normal and fullscreen windows (the daemon re-raises its visible HUD windows when
-  windows are mapped/restacked; verified against Qtile in Phase 4). Windows are mapped
-  only while visible, hidden/unmapped otherwise, and a hidden HUD does no GL or X11
-  drawing work.
+- The HUD is a click-through, always-on-top, override-redirect ARGB strip covering the
+  full width of the primary RandR monitor and its top `min(320, monitor height)` pixels
+  (`touchpad-toolkit-hud`). Inside it, the top-centre popup slot shows the quick-actions
+  dock or overlay-enabled axis slider (only the most recently opened active popup), and
+  the pad map is drawn at top-right; transparent pixels are not painted. It is styled as
+  a manager-independent HUD: no focus, no taskbar/pager entry, sticky across Qtile
+  groups/desktops, and an **empty XShape input region** so all pointer input passes
+  through. When shown it is stacked above normal/fullscreen windows (re-raised on
+  root MapNotify/ConfigureNotify while visible; real Qtile stacking verified in Phase 4).
+  The window is mapped only while a popup or pad map is visible, hidden/unmapped
+  otherwise, and hidden HUD does no GL or X11 drawing work.
 - Rendering uses direct `egui` 0.29.1 tessellation/font-atlas painting into an EGL/GLES3
   context on the ARGB window, with premultiplied alpha (`ONE, ONE_MINUS_SRC_ALPHA`),
   matching fountain-of-colors' thin painter approach. No FBO passes, MSAA, readbacks,
