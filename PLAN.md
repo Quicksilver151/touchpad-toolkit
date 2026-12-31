@@ -1287,10 +1287,14 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 - **Invocation/lifecycle:** tray **Configure…** opens a normal WM-managed X11 window
   (title `Touchpad Toolkit Settings`, class `touchpad-toolkit`, resizable default
-  **820×640**, minimum **680×520**) or focuses/raises it if already open. Closing the
-  window destroys its window/EGL surface/GL buffers while the daemon, HUD, and tray keep
-  running; Configure… recreates it. One instance; no extra process/thread. Quit/SIGTERM
-  closes it cleanly.
+  **820×640**, minimum **680×520**) or focuses/raises it if already open. Window metadata
+  must be well-formed EWMH/ICCCM for real WMs: `_NET_WM_WINDOW_TYPE_NORMAL`, normal
+  WM protocol `WM_DELETE_WINDOW`, `_NET_WM_PID`, and a full 18-entry
+  `WM_NORMAL_HINTS`/`WM_SIZE_HINTS` (using the standard WmSizeHints encoding, min size
+  680×520) so WMs such as Qtile can parse it without error. Closing the window destroys
+  its window/EGL surface/GL buffers while the daemon, HUD, and tray keep running;
+  Configure… recreates it. One instance; no extra process/thread. Quit/SIGTERM closes it
+  cleanly.
 - **Design:** two-pane preferences layout using direct `egui` 0.29.1 default widgets and
   the existing `[hud]` Catppuccin-like colours (base/mantle/surface/border/text/muted/
   accent); left sidebar navigation, right scrollable pane, sticky footer with status
@@ -1476,7 +1480,9 @@ implementation and needs owner go-ahead.
   file writes (temp paths only). Private-Xvfb `tests/config-ui-xvfb.sh` verifies the tray
   Configure… managed window, geometry/class/type, edits, dirty-state guards, apply/reload,
   session restart, resource/FD/window cleanup on close and Quit/SIGTERM, and closed-UI
-  zero idle CPU. Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
+  zero idle CPU; the Xvfb smoke test also asserts the full `WM_NORMAL_HINTS` property
+  (18 CARD32, PMinSize flag, min 680×520) and `_NET_WM_PID` so malformed hints cannot
+  regress real-WM window management. Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
   into the settings window (using the opt-in `TOUCHPAD_TOOLKIT_UI_TRACE=1` rect log and
   stable widget rects): open from tray Configure…, navigate Bindings, add a binding,
   Save & Apply (file write + session apply), add a dirty binding, Reload → confirm
