@@ -964,6 +964,14 @@ impl Engine {
         outs
     }
 
+    /// Earliest pending control-hold deadline, if any (for the event-loop poll timeout).
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        match &self.state {
+            State::Tracking(tr) => tr.pending.map(|p| p.deadline_ms),
+            _ => None,
+        }
+    }
+
     /// Feed one complete contact frame at monotonic time `now_ms`.
     pub fn on_frame(&mut self, now: u64, contacts: &[Contact]) -> Vec<Output> {
         let mut outs = self.advance(now);

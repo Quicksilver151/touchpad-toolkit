@@ -1,0 +1,23 @@
+# Fixture for tests/cli.rs: sequence, gate combo, relative axis, and dock commit.
+
+# 4-finger swipe up (leader, arms "combo"), outside top-edge dock zone.
+0    0:0.40:0.80 1:0.50:0.80 2:0.60:0.80 3:0.70:0.80
+100  0:0.40:0.40 1:0.50:0.40 2:0.60:0.40 3:0.70:0.40
+150
+# 3-finger swipe left within window completes "combo" (focus-left suppressed).
+200  0:0.80:0.50 1:0.70:0.50 2:0.60:0.50
+300  0:0.55:0.50 1:0.45:0.50 2:0.35:0.50
+310
+# Gate combo: anchor at bottom-left, two active fingers swipe left.
+400  0:0.10:0.76 1:0.50:0.50 2:0.60:0.50
+500  0:0.10:0.76 1:0.20:0.50 2:0.30:0.50
+510
+# Relative axis bottom-edge drag: open 0.10, move to 0.22 (+12% => 2 steps), back to 0.13 (-9% => -1 step).
+600  0:0.10:0.90
+700  0:0.22:0.90
+800  0:0.13:0.90
+850
+# Two-finger dock: open at item A (x=.1), move to item B (x=.8) and lift.
+900  0:0.10:0.05 1:0.20:0.05
+950  0:0.75:0.05 1:0.85:0.05
+1000

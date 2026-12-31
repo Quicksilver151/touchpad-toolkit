@@ -1,10 +1,15 @@
-//! Hand-parsed CLI. Phase 1 implements help/version/check/init; list/run/replay are
-//! wired in Phase 2.
+//! Hand-parsed CLI for check/init/list/run/replay.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use touchpad_toolkit::config::{Config, default_config_path, init_config, load_config};
+use touchpad_toolkit::config::{
+    Config, default_config_path, ensure_default_config, init_config, load_config,
+};
+use touchpad_toolkit::input::{format_touchpad_line, list_touchpads};
+use touchpad_toolkit::replay::{ReplayOptions, run_replay};
+use touchpad_toolkit::session::run_headless;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -15,11 +20,12 @@ USAGE:
     touchpad-toolkit [--config PATH] <COMMAND> [OPTIONS]
 
 COMMANDS:
-    run     [--headless] [--dry-run] [--verbose]   Run the foreground daemon (Phase 2+)
-    list                                           List touchpad candidates (Phase 2)
+    run     [--headless] [--dry-run] [--verbose]   Run the foreground daemon
+                                                  (headless needs no X11; HUD/tray in Phases 3–4)
+    list                                           List readable touchpad candidates
     check                                          Validate the configuration
     init    [--force]                              Write the default configuration
-    replay  [--dry-run] [--verbose] TRACE          Replay a synthetic contact trace (Phase 2)
+    replay  [--dry-run] [--verbose] TRACE          Replay a synthetic contact trace headlessly
 
 GLOBAL OPTIONS:
     --config PATH    Config file (default: $XDG_CONFIG_HOME/touchpad-toolkit/config.toml)
@@ -32,8 +38,20 @@ enum Command {
     Help,
     Version,
     Check,
-    Init { force: bool },
-    NotYetImplemented(&'static str),
+    Init {
+        force: bool,
+    },
+    List,
+    Run {
+        headless: bool,
+        dry_run: bool,
+        verbose: bool,
+    },
+    Replay {
+        trace: String,
+        dry_run: bool,
+        verbose: bool,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,8 +69,11 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
         return Err(usage_error("missing command"));
     }
     let mut config: Option<PathBuf> = None;
-    let mut command_name: Option<String> = None;
     let mut force = false;
+    let mut headless = false;
+    let mut dry_run = false;
+    let mut verbose = false;
+    let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -84,59 +105,102 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             i += 1;
             continue;
         }
-        if arg == "--force" {
-            force = true;
-            i += 1;
-            continue;
+        match arg.as_str() {
+            "--force" => force = true,
+            "--headless" => headless = true,
+            "--dry-run" => dry_run = true,
+            "--verbose" => verbose = true,
+            _ if arg.starts_with('-') => {
+                return Err(usage_error(&format!("unknown option '{arg}'")));
+            }
+            _ => positional.push(arg.clone()),
         }
-        if arg.starts_with('-') {
-            return Err(usage_error(&format!("unknown option '{arg}'")));
-        }
-        if command_name.is_some() {
-            return Err(usage_error(&format!("unexpected argument '{arg}'")));
-        }
-        command_name = Some(arg.clone());
         i += 1;
     }
-    let Some(name) = command_name else {
+    if positional.is_empty() {
         return Err(usage_error("missing command"));
-    };
-    let command = match name.as_str() {
-        "check" => {
-            if force {
-                return Err(usage_error("--force is only valid with init"));
-            }
-            Command::Check
-        }
+    }
+    let command = match positional[0].as_str() {
+        "check" => Command::Check,
         "init" => Command::Init { force },
-        "list" => {
-            if force {
-                return Err(usage_error("--force is only valid with init"));
-            }
-            Command::NotYetImplemented("list")
-        }
-        "run" => {
-            if force {
-                return Err(usage_error("--force is only valid with init"));
-            }
-            Command::NotYetImplemented("run")
-        }
+        "list" => Command::List,
+        "run" => Command::Run {
+            headless,
+            dry_run,
+            verbose,
+        },
         "replay" => {
-            if force {
-                return Err(usage_error("--force is only valid with init"));
+            if positional.len() != 2 {
+                return Err(usage_error("replay requires exactly one TRACE file"));
             }
-            Command::NotYetImplemented("replay")
+            Command::Replay {
+                trace: positional[1].clone(),
+                dry_run,
+                verbose,
+            }
         }
         other => return Err(usage_error(&format!("unknown command '{other}'"))),
     };
+    if positional.len() > 1 && !matches!(command, Command::Replay { .. }) {
+        return Err(usage_error(&format!(
+            "unexpected argument '{}'",
+            positional[1]
+        )));
+    }
+    let flag_error = match command {
+        Command::Init { .. } => {
+            if headless || dry_run || verbose {
+                Some("--headless/--dry-run/--verbose are not valid with init")
+            } else {
+                None
+            }
+        }
+        Command::Check | Command::List => {
+            if force || headless || dry_run || verbose {
+                Some("only --config is valid with this command")
+            } else {
+                None
+            }
+        }
+        Command::Run { .. } => {
+            if force {
+                Some("--force is only valid with init")
+            } else {
+                None
+            }
+        }
+        Command::Replay { .. } => {
+            if force || headless {
+                Some("--force/--headless are not valid with replay")
+            } else {
+                None
+            }
+        }
+        Command::Help | Command::Version => None,
+    };
+    if let Some(msg) = flag_error {
+        return Err(usage_error(msg));
+    }
     Ok(Parsed { command, config })
 }
 
-fn resolve_path(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
-    match explicit {
-        Some(p) => Ok(p),
-        None => default_config_path().map_err(|e| e.to_string()),
-    }
+fn default_path() -> Result<PathBuf, String> {
+    default_config_path().map_err(|e| e.to_string())
+}
+
+fn load_existing(explicit: Option<PathBuf>) -> Result<(PathBuf, Config), String> {
+    let path = match explicit {
+        Some(p) => p,
+        None => default_path()?,
+    };
+    let cfg = load_config(&path).map_err(|e| e.to_string())?;
+    Ok((path, cfg))
+}
+
+fn config_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 fn run(args: &[String]) -> Result<ExitCode, (String, u8)> {
@@ -151,23 +215,75 @@ fn run(args: &[String]) -> Result<ExitCode, (String, u8)> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Check => {
-            let path = resolve_path(parsed.config).map_err(|e| (e, 1))?;
-            let cfg = load_config(&path).map_err(|e| (e.to_string(), 1))?;
+            let (_, cfg) = load_existing(parsed.config).map_err(|e| (e, 1))?;
             print_summary(&cfg);
             Ok(ExitCode::SUCCESS)
         }
         Command::Init { force } => {
-            let path = resolve_path(parsed.config).map_err(|e| (e, 1))?;
+            let path = match parsed.config {
+                Some(p) => p,
+                None => default_path().map_err(|e| (e, 1))?,
+            };
             init_config(&path, force).map_err(|e| (e.to_string(), 1))?;
             println!("wrote default config to {}", path.display());
             Ok(ExitCode::SUCCESS)
         }
-        Command::NotYetImplemented(name) => Err((
-            format!(
-                "'{name}' is not implemented yet (Phase 2); only check and init are available in Phase 1"
-            ),
-            1,
-        )),
+        Command::List => {
+            let pads = list_touchpads();
+            if pads.is_empty() {
+                println!(
+                    "No readable touchpads found. Check permissions (input group or udev ACL) for /dev/input/event*."
+                );
+            } else {
+                for info in pads {
+                    println!("{}", format_touchpad_line(&info));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Run {
+            headless,
+            dry_run,
+            verbose,
+        } => {
+            if !headless {
+                return Err((
+                    "HUD/tray mode arrives in Phases 3–4; use `touchpad-toolkit run --headless` for now".into(),
+                    1,
+                ));
+            }
+            let (path, cfg) = match parsed.config {
+                Some(p) => {
+                    let cfg = load_config(&p).map_err(|e| (e.to_string(), 1))?;
+                    (p, cfg)
+                }
+                None => {
+                    let p = default_path().map_err(|e| (e, 1))?;
+                    ensure_default_config(&p).map_err(|e| (e.to_string(), 1))?;
+                    let cfg = load_config(&p).map_err(|e| (e.to_string(), 1))?;
+                    (p, cfg)
+                }
+            };
+            run_headless(&path, &cfg, dry_run, verbose).map_err(|e| (e, 1))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Replay {
+            trace,
+            dry_run,
+            verbose,
+        } => {
+            let (path, cfg) = load_existing(parsed.config).map_err(|e| (e, 1))?;
+            let text = fs::read_to_string(&trace)
+                .map_err(|e| (format!("cannot read trace {trace}: {e}"), 1))?;
+            run_replay(
+                &cfg,
+                config_dir(&path),
+                &text,
+                ReplayOptions { dry_run, verbose },
+            )
+            .map_err(|e| (e, 1))?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -202,14 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_global_and_local_options() {
-        assert_eq!(
-            parse_args(&args(&["check"])).unwrap(),
-            Parsed {
-                command: Command::Check,
-                config: None
-            }
-        );
+    fn parses_commands_and_flags() {
         assert_eq!(
             parse_args(&args(&["--config", "a.toml", "check"])).unwrap(),
             Parsed {
@@ -224,14 +333,31 @@ mod tests {
                 config: Some(PathBuf::from("a.toml"))
             }
         );
+        assert_eq!(
+            parse_args(&args(&["run", "--headless", "--dry-run", "--verbose"]))
+                .unwrap()
+                .command,
+            Command::Run {
+                headless: true,
+                dry_run: true,
+                verbose: true
+            }
+        );
+        assert_eq!(
+            parse_args(&args(&["replay", "--dry-run", "t.trace", "--verbose"]))
+                .unwrap()
+                .command,
+            Command::Replay {
+                trace: "t.trace".into(),
+                dry_run: true,
+                verbose: true
+            }
+        );
+        assert_eq!(parse_args(&args(&["list"])).unwrap().command, Command::List);
         assert_eq!(parse_args(&args(&["-h"])).unwrap().command, Command::Help);
         assert_eq!(
             parse_args(&args(&["--version"])).unwrap().command,
             Command::Version
-        );
-        assert_eq!(
-            parse_args(&args(&["list"])).unwrap().command,
-            Command::NotYetImplemented("list")
         );
     }
 
@@ -247,6 +373,11 @@ mod tests {
             vec!["check", "extra"],
             vec!["init", "--bogus"],
             vec!["--config", "a.toml"],
+            vec!["replay"],
+            vec!["replay", "a", "b"],
+            vec!["run", "--force"],
+            vec!["replay", "--headless", "a"],
+            vec!["check", "--verbose"],
         ] {
             let err = parse_args(&args(&bad)).unwrap_err();
             assert!(
@@ -255,7 +386,9 @@ mod tests {
                     || err.contains("unknown")
                     || err.contains("unexpected")
                     || err.contains("missing")
-                    || err.contains("only valid"),
+                    || err.contains("only valid")
+                    || err.contains("not valid")
+                    || err.contains("only --config"),
                 "{bad:?}: {err}"
             );
         }

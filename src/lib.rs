@@ -1,8 +1,13 @@
-//! Touchpad Toolkit pure core (Phase 1): config, grammar, zones, engine, trace.
-//! No X11, evdev, process, or clock dependencies live in this crate.
+//! Touchpad Toolkit core. Phases 1–2: pure config/grammar/engine/trace plus
+//! evdev input, shell actions, replay, and the headless daemon.
+//! No X11 dependencies live in this crate yet (HUD/tray arrive in Phases 3–4).
 
+pub mod actions;
 pub mod config;
 pub mod engine;
 pub mod gesture;
+pub mod input;
+pub mod replay;
+pub mod session;
 pub mod trace;
 pub mod zones;

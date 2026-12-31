@@ -1,0 +1,391 @@
+//! Phase 2 headless daemon: poll loop, signal self-pipe, single-instance lock, devices.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::RawFd;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::time::Instant;
+
+use crate::actions::{Executor, commands_for_output};
+use crate::config::Config;
+use crate::engine::{Engine, Output};
+use crate::input::{OpenTouchpad, select_and_open};
+
+static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn signal_handler(sig: libc::c_int) {
+    if sig == libc::SIGINT || sig == libc::SIGTERM {
+        SHUTDOWN.store(true, Ordering::SeqCst);
+    }
+    let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte = sig as u8;
+        unsafe {
+            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+        }
+    }
+}
+
+struct SignalPipe {
+    read_fd: RawFd,
+    write_fd: RawFd,
+}
+
+impl SignalPipe {
+    fn install() -> Result<Self, String> {
+        let mut fds = [0 as libc::c_int; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            return Err(format!(
+                "cannot create signal pipe: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        SHUTDOWN.store(false, Ordering::SeqCst);
+        SIGNAL_WRITE_FD.store(fds[1], Ordering::SeqCst);
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = signal_handler as *const () as usize;
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = 0;
+            for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGCHLD] {
+                if libc::sigaction(sig, &sa, std::ptr::null_mut()) != 0 {
+                    libc::close(fds[0]);
+                    libc::close(fds[1]);
+                    SIGNAL_WRITE_FD.store(-1, Ordering::SeqCst);
+                    return Err(format!(
+                        "cannot install signal handler: {}",
+                        io::Error::last_os_error()
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        })
+    }
+
+    fn drain(&self) -> Vec<u8> {
+        let mut buf = [0u8; 64];
+        let mut out = Vec::new();
+        loop {
+            let n = unsafe {
+                libc::read(
+                    self.read_fd,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
+            };
+            if n > 0 {
+                out.extend_from_slice(&buf[..n as usize]);
+            } else {
+                break;
+            }
+        }
+        out
+    }
+}
+
+impl Drop for SignalPipe {
+    fn drop(&mut self) {
+        SIGNAL_WRITE_FD.store(-1, Ordering::SeqCst);
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+/// Advisory single-instance lock; released automatically when the File is dropped/closed.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: File,
+}
+
+fn lock_file_at(path: &Path) -> Result<InstanceLock, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot open lock file {}: {e}", path.display()))?;
+    let rc = unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+        {
+            return Err("another touchpad-toolkit instance is already running".into());
+        }
+        return Err(format!("cannot lock {}: {err}", path.display()));
+    }
+    Ok(InstanceLock { _file: file })
+}
+
+/// Acquire the daemon instance lock in `$XDG_RUNTIME_DIR` (fallback: temp dir).
+pub fn acquire_instance_lock() -> Result<InstanceLock, String> {
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
+        && !rt.is_empty()
+        && Path::new(&rt).is_dir()
+        && let Ok(lock) = lock_file_at(&Path::new(&rt).join("touchpad-toolkit.lock"))
+    {
+        return Ok(lock);
+    }
+    let path = std::env::temp_dir().join(format!("touchpad-toolkit-{}.lock", unsafe {
+        libc::getuid()
+    }));
+    lock_file_at(&path)
+}
+
+fn now_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
+
+fn dispatch_outputs(outputs: Vec<Output>, config: &Config, executor: &mut Executor, verbose: bool) {
+    for out in &outputs {
+        if verbose {
+            match out {
+                Output::BindingFired { binding, .. } => eprintln!(
+                    "touchpad-toolkit: binding {} fired",
+                    config.bindings[*binding].name
+                ),
+                Output::SequenceFired { sequence, .. } => eprintln!(
+                    "touchpad-toolkit: sequence {} fired",
+                    config.sequences[*sequence].name
+                ),
+                Output::DockOpened { dock, .. } => {
+                    eprintln!("touchpad-toolkit: dock {} opened", config.docks[*dock].name)
+                }
+                Output::DockSelectionChanged { dock, item } => eprintln!(
+                    "touchpad-toolkit: dock {} selection {item}",
+                    config.docks[*dock].name
+                ),
+                Output::DockCommitted { dock, item } => {
+                    eprintln!(
+                        "touchpad-toolkit: dock {} committed item {item}",
+                        config.docks[*dock].name
+                    )
+                }
+                Output::DockClosed { dock, committed } => eprintln!(
+                    "touchpad-toolkit: dock {} closed (committed={committed})",
+                    config.docks[*dock].name
+                ),
+                Output::AxisOpened {
+                    axis, value_pct, ..
+                } => eprintln!(
+                    "touchpad-toolkit: axis {} opened at {value_pct:.2}%",
+                    config.axes[*axis].name
+                ),
+                Output::AxisChanged { axis, update } => eprintln!(
+                    "touchpad-toolkit: axis {} update value={:.2}% steps={} delta_steps={} delta={:.2}%",
+                    config.axes[*axis].name,
+                    update.value_pct,
+                    update.steps,
+                    update.delta_steps,
+                    update.delta_pct
+                ),
+                Output::AxisClosed { axis } => {
+                    eprintln!("touchpad-toolkit: axis {} closed", config.axes[*axis].name)
+                }
+                Output::AxisValue { .. } => {}
+            }
+        }
+        for cmd in commands_for_output(out, config) {
+            if let Err(e) = executor.dispatch(&cmd) {
+                eprintln!("touchpad-toolkit: cannot spawn command: {e}");
+            }
+        }
+    }
+}
+
+struct DeviceRuntime {
+    open: OpenTouchpad,
+    engine: Engine,
+}
+
+/// Run the headless daemon until SIGINT/SIGTERM, a device loss, or an error.
+pub fn run_headless(
+    config_path: &Path,
+    config: &Config,
+    dry_run: bool,
+    verbose: bool,
+) -> Result<(), String> {
+    let _lock = acquire_instance_lock()?;
+    let devices = select_and_open(&config.device)?;
+    let config_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut executor = Executor::new(config_dir, dry_run, verbose);
+    let mut runtimes: Vec<DeviceRuntime> = devices
+        .into_iter()
+        .map(|open| {
+            let engine = Engine::new(
+                config.clone(),
+                open.geometry().width_mm,
+                open.geometry().height_mm,
+            );
+            DeviceRuntime { open, engine }
+        })
+        .collect();
+    let signals = SignalPipe::install()?;
+    let start = Instant::now();
+    eprintln!(
+        "touchpad-toolkit: running headless with {} device(s){}",
+        runtimes.len(),
+        if dry_run { " (dry-run)" } else { "" }
+    );
+
+    loop {
+        let now = now_ms(start);
+        for rt in &mut runtimes {
+            let outs = rt.engine.advance(now);
+            dispatch_outputs(outs, config, &mut executor, verbose);
+        }
+        let next_deadline = runtimes
+            .iter()
+            .filter_map(|r| r.engine.next_deadline_ms())
+            .min();
+        let timeout = match next_deadline {
+            Some(deadline) if deadline <= now => 0,
+            Some(deadline) => (deadline - now).min(i32::MAX as u64) as i32,
+            None => -1,
+        };
+        let mut pfds: Vec<libc::pollfd> = runtimes
+            .iter()
+            .map(|r| libc::pollfd {
+                fd: r.open.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        pfds.push(libc::pollfd {
+            fd: signals.read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let signal_idx = pfds.len() - 1;
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("poll failed: {err}"));
+        }
+        if rc == 0 {
+            continue;
+        }
+        if pfds[signal_idx].revents & libc::POLLIN != 0 {
+            let bytes = signals.drain();
+            if !bytes.is_empty() {
+                executor.reap_ready();
+            }
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                eprintln!("touchpad-toolkit: shutting down");
+                return Ok(());
+            }
+        }
+        for (i, rt) in runtimes.iter_mut().enumerate() {
+            let rev = pfds[i].revents;
+            if rev & libc::POLLIN != 0 {
+                let now = now_ms(start);
+                match rt.open.drain_frames() {
+                    Ok(frames) => {
+                        for frame in frames {
+                            let outs = rt.engine.on_frame(now, &frame);
+                            dispatch_outputs(outs, config, &mut executor, verbose);
+                        }
+                    }
+                    Err(e) => {
+                        return Err(format!("touchpad {} error: {e}", rt.open.path.display()));
+                    }
+                }
+            } else if rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(format!("touchpad {} disconnected", rt.open.path.display()));
+            }
+        }
+        executor.reap_ready();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tpt-session-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn lock_contention_is_rejected_and_released_on_drop() {
+        let dir = temp_dir("lock");
+        let path = dir.join("x.lock");
+        let first = lock_file_at(&path).unwrap();
+        let err = lock_file_at(&path).unwrap_err();
+        assert!(
+            err.contains("another touchpad-toolkit instance is already running"),
+            "{err}"
+        );
+        drop(first);
+        let second = lock_file_at(&path).unwrap();
+        drop(second);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = Duration::from_millis(0);
+    }
+
+    fn wait_for_bytes(pipe: &SignalPipe) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got = Vec::new();
+        while Instant::now() < deadline && got.is_empty() {
+            got = pipe.drain();
+            if got.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn signal_pipe_installs_and_records_sigchld_then_sigterm() {
+        // Single test touching process-wide signal state; no other test relies on signals.
+        let pipe = SignalPipe::install().unwrap();
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGCHLD);
+        }
+        let got = wait_for_bytes(&pipe);
+        assert!(!got.is_empty(), "signal self-pipe should wake on SIGCHLD");
+        assert!(!SHUTDOWN.load(Ordering::SeqCst));
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGTERM);
+        }
+        let got = wait_for_bytes(&pipe);
+        assert!(
+            got.contains(&(libc::SIGTERM as u8)),
+            "SIGTERM byte should be written"
+        );
+        assert!(SHUTDOWN.load(Ordering::SeqCst));
+        drop(pipe);
+    }
+}
