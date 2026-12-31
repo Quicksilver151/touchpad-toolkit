@@ -1341,10 +1341,16 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 - **Backend/footprint:** no new GUI framework or crates: same direct `egui` 0.29.1,
   `x11rb`, `khronos-egl`, `glow`, `rustix` stack as the HUD. The settings window has its
   own X11 connection/EGL surface/font-atlas texture and adds its polled fd only while
-  open; it repaints on input/explicit request (no 60 fps loop), has zero added idle CPU
-  when closed, and releases window/GL resources on close. It shares the previously
+  open; it repaints on input/explicit request (no 60 fps loop), renders an immediate
+  follow-up frame after click/key input so draft mutations made during a frame (add/remove
+  rows, dialog open/close, status text) are visible without waiting for another event, has
+  zero added idle CPU when closed, and releases window/GL resources on close. It shares the previously
   approved egui-linked binary footprint; Phase 5 measures closed/open PSS/FD/binary impact
   and records it in ROADMAP before locking budgets.
+- **QA trace hook:** when `TOUCHPAD_TOOLKIT_UI_TRACE=1` is set, traced interactive widgets
+  emit `UI_RECT <name> <x> <y> <w> <h>` lines (client-logical coordinates) on stderr each
+  painted frame. This is inert when unset and exists for deterministic private-Xvfb /
+  xdotool interaction tests (no production behavior or data changes).
 
 ---
 
@@ -1470,7 +1476,13 @@ implementation and needs owner go-ahead.
   file writes (temp paths only). Private-Xvfb `tests/config-ui-xvfb.sh` verifies the tray
   Configure… managed window, geometry/class/type, edits, dirty-state guards, apply/reload,
   session restart, resource/FD/window cleanup on close and Quit/SIGTERM, and closed-UI
-  zero idle CPU. Real-GPU memory/binary impact measured in Phase 5.
+  zero idle CPU. Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
+  into the settings window (using the opt-in `TOUCHPAD_TOOLKIT_UI_TRACE=1` rect log and
+  stable widget rects): open from tray Configure…, navigate Bindings, add a binding,
+  Save & Apply (file write + session apply), add a dirty binding, Reload → confirm
+  discard, Reset defaults (no file write), dirty Close → confirm, then tray Quit exit 0,
+  with all windows/processes cleaned up. Real-GPU memory/binary impact measured in
+  Phase 5.
 - **Private-Xvfb scripts (never the live display):** explicit
   `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` opt-in. Verify managed/
   override window properties (ARGB depth, override-redirect, skip-taskbar/pager, above/
