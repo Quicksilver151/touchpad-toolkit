@@ -2,13 +2,15 @@
 
 Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
 
-**Current gate:** **Phases 0–2 complete; Phase 3 mostly implemented.** HUD core
-(R3.1–R3.4, R3.6) is implemented and verified on private Xvfb; R3.5 session-level HUD
-lifecycle verification remains open because the environment has no readable touchpad for
-a full daemon+HUD run. Phases 4–5 (tray, lifecycle, config GUI) are **not opened** until
-the owner explicitly opens each next phase. Post-MVP phases 6–8 are scoped for direction
-only. Work top-down; tick an item only when its stated verification ran and passed (or
-record why it could not run; leave unticked).
+**Current gate:** **Phases 0–2 complete; Phase 3 mostly complete; Phase 4 in progress.**
+HUD core (R3.1–R3.4, R3.6) is implemented/verified on private Xvfb. In Phase 4, R4.1
+(XEmbed tray/menu) is implemented and verified on private Xvfb; session pause/reload/tray
+wiring is coded (R4.2) but its daemon-level private-Xvfb lifecycle verification, real-GPU
+budgets/soak, README finalization, and real-desktop QA (R4.3–R4.6) remain open because
+this environment has no readable touchpad or live-desktop permission. R3.5 shares that
+limitation. Phase 5 (GUI editor) is **not opened**; post-MVP phases 6–8 are scoped for
+direction only. Work top-down; tick an item only when its stated verification ran and
+passed (or record why it could not run; leave unticked).
 
 **Reference target:** Linux/X11 + Qtile 0.33 + picom + polybar (XEmbed tray), primary
 1920×1080 eDP, rustc 1.99.1 via the Phase 0 Nix dev shell, real touchpad
@@ -312,7 +314,7 @@ Goal: complete the core desktop integration (pre-GUI), prove robustness/efficien
 verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §5.3, §7.5,
 §8, §10.
 
-- [ ] **R4.1** Implement `src/tray.rs` + `src/tray_font.rs`: native XEmbed tray icon on
+- [x] **R4.1** Implement `src/tray.rs` + `src/tray_font.rs`: native XEmbed tray icon on
       polled x11rb connection, override-redirect popup menu with Spleen 8×16 glyphs
       (BSD-2-Clause notice retained), items Pause/Resume gestures, Reload config,
       Show/Hide pad map, Quit; MANAGER/dock/reparent handling, non-fatal absence/retries,
@@ -320,6 +322,7 @@ verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §
       covers dock/reparent, each menu action, pause frame/overlay behavior, valid/invalid
       reload, pad-map toggle, Quit cleanup, tray owner close/reopen re-dock.
       *Verify:* `cargo test tray`; fake-tray script passes; no leftover icon/window.
+      **Verified 2026-12-31 (private Xvfb + unit tests):** `src/tray.rs`/`src/tray_font.rs` (Spleen 8x16 ASCII glyphs, BSD-2-Clause notice + `assets/fonts/spleen/LICENSE.txt`) implement XEmbed tray docking via `_NET_SYSTEM_TRAY_Sn`/opcode/MANAGER and an override-redirect popup menu on its own polled x11rb connection; deterministic touchpad RGBA icon; menu labels Pause/Resume gestures, Reload config, Show/Hide pad map, Quit. Unit tests cover icon pixels and ASCII glyph coverage (`cargo test tray`: 2 pass). `tests/tray-xvfb.sh` (private Xvfb :149, fake XEmbed owner) passes `tests/tray_xvfb.rs`: icon docks/reparents, xdotool clicks produce TogglePause, TogglePause, TogglePadMap, ReloadConfig, Quit. Menu has no Configure item until Phase 5 as specified.
 - [ ] **R4.2** Complete lifecycle/robustness per PLAN §8: pause/resume semantics (cancel
       dock/axis, clear sequence progress, reset engines, all-up gating, pad-map live while
       paused), transactional reload (validate, pre-open new devices, swap, cancel docks/
@@ -331,6 +334,7 @@ verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §
       on reload, and no orphan processes/locks.
       *Verify:* unit/integration + private-Xvfb scripts pass; repeat lifecycle matrix
       recorded.
+      **Implemented, verification pending (not ticked):** `session::run_daemon` handles tray actions (Pause/Resume with engine reset + all-up gating + pad-map pause flag, Show/Hide pad map, transactional `try_reload` re-reading config/pre-opening devices/rebuilding HUD and engines while preserving pause/pad-map, Quit), keeps HUD GL failure non-fatal, and reaps children via SIGCHLD. Full daemon + tray + reload/pause private-Xvfb lifecycle test was **not run** — no readable supported touchpad for an end-to-end daemon run in this environment; lock and SIGCHLD/SIGTERM self-pipe are covered by unit tests. Pending Phase 4 closure together with R3.5.
 - [ ] **R4.3** Efficiency and allocation audit: confirm idle poll blocks without timers,
       hidden HUD does no GL/X11 paint, visible HUD paints only on changes, touch path
       reuses buffers/no per-event logging unless verbose, bounded state; add allocator/
@@ -509,3 +513,4 @@ update and owner go-ahead.
 | 2026-12-31 | Owner decision: the graphical configuration editor (tray Configure…) is required in the MVP; moved Phase 5 into the MVP scope, added PLAN §7.6 and R5.6 final sign-off, updated Phase 4 to core pre-GUI sign-off. Removed `rust-toolchain.toml` (Nix flake is the single toolchain source); README rewritten as user-facing docs with architecture diagram. Phase 1 (R1.1–R1.8) implemented and verified. |
 | 2026-12-31 | Phase 2 implemented and verified: evdev input adapter/list/selection, shell action executor/placeholders, replay engine+fixtures, headless daemon with poll loop/lock/signal self-pipe; CLI `list`/`replay`/`run --headless` live. Virtual-uinput/live-touchpad daemon smoke not run in this environment; real hardware QA deferred to Phase 4. |
 | 2026-12-31 | Phase 3 HUD implemented: egui 0.29/X11/EGL GLES3 click-through ARGB HUD strip, quick-actions dock, optional axis slider popup, pad map, session integration + `--show-pad-map`, private-Xvfb `tests/hud-xvfb.sh` passing. R3.1–R3.4/R3.6 ticked; R3.5 session-level Xvfb lifecycle verification left open (no readable touchpad); Phases 4–5 remain gated. |
+| 2026-12-31 | Phase 4 started: XEmbed tray + popup menu implemented and verified on private Xvfb (`tests/tray-xvfb.sh`), R4.1 ticked. Session pause/reload/pad-map tray action wiring and transactional reload implemented (R4.2 pending end-to-end Xvfb lifecycle verification). R3.5/R4.2 and R4.3–R4.6 remain open due to no readable touchpad/live-desktop access in this environment. Phase 5 not opened. |
