@@ -1,6 +1,6 @@
 //! Phase 2 headless daemon: poll loop, signal self-pipe, single-instance lock, devices.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -236,13 +236,33 @@ fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config, paused: bool) -> Op
     })
 }
 
+fn persist_pad_map_position(config_path: &Path, config: &Config) {
+    let Ok(text) = config.to_toml_string() else {
+        eprintln!("touchpad-toolkit: cannot serialize pad map position");
+        return;
+    };
+    let file_name = config_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp = config_path.with_file_name(format!(".{file_name}.tmp"));
+    if let Err(e) = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, config_path)) {
+        let _ = fs::remove_file(&tmp);
+        eprintln!("touchpad-toolkit: cannot save pad map position: {e}");
+    } else {
+        eprintln!("touchpad-toolkit: pad map position saved");
+    }
+}
+
 fn sync_hud(
     hud: &mut Option<Hud>,
     runtimes: &[DeviceRuntime],
-    config: &Config,
+    config: &mut Config,
+    config_path: &Path,
     show_pad_map: bool,
     paused: bool,
 ) {
+    let mut disable = None;
     if let Some(h) = hud.as_mut() {
         h.set_pad_map(if show_pad_map {
             pad_map_data(runtimes, config, paused)
@@ -250,10 +270,20 @@ fn sync_hud(
             None
         });
         h.process_events();
-        if let Err(e) = h.sync() {
-            eprintln!("touchpad-toolkit: HUD disabled: {e}");
-            *hud = None;
+        match h.sync() {
+            Ok(()) => {
+                if let Some((nx, ny)) = h.take_map_settled() {
+                    config.hud.pad_map_x = nx;
+                    config.hud.pad_map_y = ny;
+                    persist_pad_map_position(config_path, config);
+                }
+            }
+            Err(e) => disable = Some(e),
         }
+    }
+    if let Some(e) = disable {
+        eprintln!("touchpad-toolkit: HUD disabled: {e}");
+        *hud = None;
     }
 }
 
@@ -400,7 +430,14 @@ pub fn run_daemon(
                 dispatch_outputs(outs, &config, &mut executor, verbose);
             }
         }
-        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+        sync_hud(
+            &mut hud,
+            &runtimes,
+            &mut config,
+            config_path,
+            show_pad_map,
+            paused,
+        );
         if let Some(t) = tray.as_mut() {
             t.set_state(paused, show_pad_map);
         }
@@ -536,7 +573,14 @@ pub fn run_daemon(
                                 h.clear_popup();
                             }
                         }
-                        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+                        sync_hud(
+                            &mut hud,
+                            &runtimes,
+                            &mut config,
+                            config_path,
+                            show_pad_map,
+                            paused,
+                        );
                         if let Some(t) = tray.as_mut() {
                             t.set_state(paused, show_pad_map);
                         }
@@ -547,7 +591,14 @@ pub fn run_daemon(
                     }
                     TrayAction::TogglePadMap => {
                         show_pad_map = !show_pad_map;
-                        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+                        sync_hud(
+                            &mut hud,
+                            &runtimes,
+                            &mut config,
+                            config_path,
+                            show_pad_map,
+                            paused,
+                        );
                         if let Some(t) = tray.as_mut() {
                             t.set_state(paused, show_pad_map);
                         }
@@ -608,7 +659,14 @@ pub fn run_daemon(
                 eprintln!("touchpad-toolkit: settings window closed");
             }
         }
-        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+        sync_hud(
+            &mut hud,
+            &runtimes,
+            &mut config,
+            config_path,
+            show_pad_map,
+            paused,
+        );
         executor.reap_ready();
     }
 }

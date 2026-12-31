@@ -19,6 +19,8 @@ const WM_CLASS_VALUE: &[u8] = b"touchpad-toolkit\0TouchpadToolkit\0";
 pub struct HudX11Events {
     pub expose: bool,
     pub restack: bool,
+    pub drag_delta: Option<(i32, i32)>,
+    pub drag_end: bool,
 }
 
 pub struct OverlayWindow {
@@ -34,6 +36,9 @@ pub struct OverlayWindow {
     width: u16,
     height: u16,
     mapped: bool,
+    input_rect: Option<(u16, u16)>,
+    dragging: bool,
+    drag_last: (i16, i16),
 }
 
 fn conn_err<E: std::fmt::Display>(e: E) -> String {
@@ -133,7 +138,13 @@ impl OverlayWindow {
             .border_pixel(0)
             .override_redirect(1)
             .colormap(colormap)
-            .event_mask(xproto::EventMask::EXPOSURE | xproto::EventMask::STRUCTURE_NOTIFY);
+            .event_mask(
+                xproto::EventMask::EXPOSURE
+                    | xproto::EventMask::STRUCTURE_NOTIFY
+                    | xproto::EventMask::BUTTON_PRESS
+                    | xproto::EventMask::BUTTON_RELEASE
+                    | xproto::EventMask::POINTER_MOTION,
+            );
         let res = conn
             .create_window(
                 visual_depth(&screen, visual.visual_id).unwrap_or(COPY_DEPTH_FROM_PARENT),
@@ -168,6 +179,9 @@ impl OverlayWindow {
             width,
             height,
             mapped: false,
+            input_rect: None,
+            dragging: false,
+            drag_last: (0, 0),
         };
         if let Err(e) = win.setup(&screen) {
             win.destroy();
@@ -338,6 +352,44 @@ impl OverlayWindow {
         Ok(true)
     }
 
+    /// Set the XShape input rectangle for this window. `(0, 0)` makes it click-through;
+    /// `(w, h)` accepts pointer input across the whole tight card (pad-map drag).
+    pub fn set_input_rect(&mut self, width: u16, height: u16) -> Result<(), String> {
+        let want = if width == 0 || height == 0 {
+            None
+        } else {
+            Some((width, height))
+        };
+        if self.input_rect == want {
+            return Ok(());
+        }
+        let rects: Vec<xproto::Rectangle> = match want {
+            Some((w, h)) => vec![xproto::Rectangle {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            }],
+            None => Vec::new(),
+        };
+        shape::rectangles(
+            &self.conn,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            xproto::ClipOrdering::UNSORTED,
+            self.window,
+            0,
+            0,
+            &rects,
+        )
+        .map_err(conn_err)?
+        .check()
+        .map_err(reply_err)?;
+        self.conn.flush().map_err(conn_err)?;
+        self.input_rect = want;
+        Ok(())
+    }
+
     pub fn show(&mut self) -> Result<(), String> {
         if self.mapped {
             return Ok(());
@@ -387,10 +439,27 @@ impl OverlayWindow {
                 Event::Expose(e) if e.window == self.window => events.expose = true,
                 Event::MapNotify(e) if e.window != self.window => events.restack = true,
                 Event::ConfigureNotify(e) if e.window != self.window => events.restack = true,
+                Event::ButtonPress(e) if e.event == self.window && e.detail == 1 => {
+                    self.dragging = true;
+                    self.drag_last = (e.root_x, e.root_y);
+                }
+                Event::MotionNotify(e) if e.event == self.window && self.dragging => {
+                    let dx = i32::from(e.root_x) - i32::from(self.drag_last.0);
+                    let dy = i32::from(e.root_y) - i32::from(self.drag_last.1);
+                    self.drag_last = (e.root_x, e.root_y);
+                    let (ox, oy) = events.drag_delta.unwrap_or((0, 0));
+                    events.drag_delta = Some((ox + dx, oy + dy));
+                }
+                Event::ButtonRelease(e)
+                    if e.event == self.window && e.detail == 1 && self.dragging =>
+                {
+                    self.dragging = false;
+                    events.drag_end = true;
+                }
                 _ => {}
             }
         }
-        if events.expose {
+        if events.expose || events.drag_delta.is_some() {
             let _ = self.conn.flush();
         }
         events

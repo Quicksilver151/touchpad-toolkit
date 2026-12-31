@@ -236,10 +236,68 @@ pub fn popup_origin(monitor_w: f32, window_w: f32, hud: &HudConfig) -> (u16, u16
     )
 }
 
-/// Monitor-local top-left position of the pad-map window (top-right, MAP_MARGIN in).
-pub fn map_origin(monitor_w: f32, card_w: f32) -> (u16, u16) {
-    let x = (monitor_w - MAP_MARGIN - card_w).max(0.0).round() as u16;
-    (x, MAP_MARGIN.round() as u16)
+fn map_travel(monitor_extent: f32, card_extent: f32) -> f32 {
+    (monitor_extent - card_extent - 2.0 * MAP_MARGIN).max(0.0)
+}
+
+/// Monitor-local top-left position of the pad-map card from normalized `[hud]`
+/// `pad_map_x`/`pad_map_y` (0 = left/top inset, 1 = right/bottom inset).
+pub fn map_origin(
+    monitor_w: f32,
+    monitor_h: f32,
+    card_w: f32,
+    card_h: f32,
+    hud: &HudConfig,
+) -> (u16, u16) {
+    let x = MAP_MARGIN + (hud.pad_map_x as f32).clamp(0.0, 1.0) * map_travel(monitor_w, card_w);
+    let y = MAP_MARGIN + (hud.pad_map_y as f32).clamp(0.0, 1.0) * map_travel(monitor_h, card_h);
+    (
+        x.max(0.0).round().min(f32::from(u16::MAX)) as u16,
+        y.max(0.0).round().min(f32::from(u16::MAX)) as u16,
+    )
+}
+
+/// Clamp a dragged monitor-local origin so the whole card stays within the inset area.
+pub fn clamp_map_origin(
+    monitor_w: f32,
+    monitor_h: f32,
+    card_w: f32,
+    card_h: f32,
+    x: f32,
+    y: f32,
+) -> (u16, u16) {
+    let tx = map_travel(monitor_w, card_w);
+    let ty = map_travel(monitor_h, card_h);
+    let x = MAP_MARGIN + (x - MAP_MARGIN).clamp(0.0, tx);
+    let y = MAP_MARGIN + (y - MAP_MARGIN).clamp(0.0, ty);
+    (
+        x.max(0.0).round().min(f32::from(u16::MAX)) as u16,
+        y.max(0.0).round().min(f32::from(u16::MAX)) as u16,
+    )
+}
+
+/// Convert a monitor-local origin back to normalized `[hud]` pad-map position.
+pub fn normalized_map_origin(
+    monitor_w: f32,
+    monitor_h: f32,
+    card_w: f32,
+    card_h: f32,
+    x: u16,
+    y: u16,
+) -> (f64, f64) {
+    let tx = map_travel(monitor_w, card_w);
+    let ty = map_travel(monitor_h, card_h);
+    let nx = if tx > 0.0 {
+        ((f32::from(x) - MAP_MARGIN) / tx).clamp(0.0, 1.0) as f64
+    } else {
+        0.5
+    };
+    let ny = if ty > 0.0 {
+        ((f32::from(y) - MAP_MARGIN) / ty).clamp(0.0, 1.0) as f64
+    } else {
+        0.5
+    };
+    (nx, ny)
 }
 
 // ---------------------------------------------------------------------------
@@ -491,8 +549,11 @@ impl Surface {
         Ok(())
     }
 
-    fn prepare(&mut self, x: u16, y: u16, w: u16, h: u16) -> Result<(), String> {
+    fn prepare(&mut self, x: u16, y: u16, w: u16, h: u16, interactive: bool) -> Result<(), String> {
         let changed = self.window.set_geometry(x, y, w, h)?;
+        if interactive {
+            self.window.set_input_rect(w, h)?;
+        }
         if changed || self.geometry != Some((x, y, w, h)) {
             self.geometry = Some((x, y, w, h));
             self.dirty = true;
@@ -551,7 +612,7 @@ impl Surface {
         Ok(())
     }
 
-    fn process_events(&mut self) {
+    fn process_events(&mut self) -> crate::hud::x11::HudX11Events {
         let ev = self.window.process_events();
         if ev.expose && self.window.is_mapped() {
             self.dirty = true;
@@ -560,6 +621,7 @@ impl Surface {
         if ev.restack && self.window.is_mapped() {
             let _ = self.window.raise();
         }
+        ev
     }
 }
 
@@ -569,6 +631,10 @@ pub struct Hud {
     model: HudModel,
     popup_dirty: bool,
     map_dirty: bool,
+    map_pos_override: Option<(u16, u16)>,
+    map_drag_moved: bool,
+    map_drag_settled: bool,
+    settled_map_position: Option<(f64, f64)>,
 }
 
 impl Hud {
@@ -579,6 +645,10 @@ impl Hud {
             model: HudModel::new(theme),
             popup_dirty: true,
             map_dirty: true,
+            map_pos_override: None,
+            map_drag_moved: false,
+            map_drag_settled: false,
+            settled_map_position: None,
         })
     }
 
@@ -617,7 +687,13 @@ impl Hud {
             self.model.theme = theme;
             self.popup_dirty = true;
             self.map_dirty = true;
+            self.map_pos_override = None;
         }
+    }
+
+    /// Normalized pad-map position resulting from the latest mouse drag release.
+    pub fn take_map_settled(&mut self) -> Option<(f64, f64)> {
+        self.settled_map_position.take()
     }
 
     pub fn set_pad_map(&mut self, data: Option<PadMapData>) {
@@ -633,8 +709,42 @@ impl Hud {
     }
 
     pub fn process_events(&mut self) {
-        self.popup.process_events();
-        self.map.process_events();
+        let _ = self.popup.process_events();
+        let ev = self.map.process_events();
+        if let Some((dx, dy)) = ev.drag_delta
+            && let Some(data) = &self.model.pad_map
+        {
+            let (mon_w, mon_h) = self.map.window.monitor_size();
+            let (mon_wf, mon_hf) = (f32::from(mon_w), f32::from(mon_h));
+            let layout = pad_map_layout(mon_wf, mon_hf, data);
+            let (cur_x, cur_y) = self.map_pos_override.unwrap_or_else(|| {
+                map_origin(
+                    mon_wf,
+                    mon_hf,
+                    layout.card_w,
+                    layout.card_h,
+                    &self.model.theme,
+                )
+            });
+            if dx != 0 || dy != 0 {
+                self.map_drag_moved = true;
+                self.map_pos_override = Some(clamp_map_origin(
+                    mon_wf,
+                    mon_hf,
+                    layout.card_w,
+                    layout.card_h,
+                    f32::from(cur_x) + dx as f32,
+                    f32::from(cur_y) + dy as f32,
+                ));
+                self.map_dirty = true;
+            }
+        }
+        if ev.drag_end {
+            if self.model.pad_map.is_some() && self.map_drag_moved {
+                self.map_drag_settled = true;
+            }
+            self.map_drag_moved = false;
+        }
     }
 
     /// Map/unmap each tight overlay independently and paint only when its model changed.
@@ -652,7 +762,7 @@ impl Hud {
                     w.round().clamp(1.0, u16::MAX as f32) as u16,
                     h.round().clamp(1.0, u16::MAX as f32) as u16,
                 );
-                self.popup.prepare(x, y, wu, hu)?;
+                self.popup.prepare(x, y, wu, hu, false)?;
                 if self.popup_dirty || !self.popup.painted {
                     let (items, selected, theme) =
                         (items.clone(), *selected, self.model.theme.clone());
@@ -673,7 +783,7 @@ impl Hud {
                     w.round().clamp(1.0, u16::MAX as f32) as u16,
                     h.round().clamp(1.0, u16::MAX as f32) as u16,
                 );
-                self.popup.prepare(x, y, wu, hu)?;
+                self.popup.prepare(x, y, wu, hu, false)?;
                 if self.popup_dirty || !self.popup.painted {
                     let (label, value, value_pct, theme) =
                         (label.clone(), *value, *value_pct, self.model.theme.clone());
@@ -695,12 +805,40 @@ impl Hud {
         match &self.model.pad_map {
             Some(data) => {
                 let layout = pad_map_layout(mon_wf, mon_hf, data);
-                let (x, y) = map_origin(mon_wf, layout.card_w);
                 let (wu, hu) = (
                     layout.card_w.round().clamp(1.0, u16::MAX as f32) as u16,
                     layout.card_h.round().clamp(1.0, u16::MAX as f32) as u16,
                 );
-                self.map.prepare(x, y, wu, hu)?;
+                let (x, y) = match self.map_pos_override {
+                    Some((ox, oy)) => clamp_map_origin(
+                        mon_wf,
+                        mon_hf,
+                        layout.card_w,
+                        layout.card_h,
+                        f32::from(ox),
+                        f32::from(oy),
+                    ),
+                    None => map_origin(
+                        mon_wf,
+                        mon_hf,
+                        layout.card_w,
+                        layout.card_h,
+                        &self.model.theme,
+                    ),
+                };
+                self.map_pos_override = Some((x, y));
+                self.map.prepare(x, y, wu, hu, true)?;
+                if self.map_drag_settled {
+                    self.settled_map_position = Some(normalized_map_origin(
+                        mon_wf,
+                        mon_hf,
+                        layout.card_w,
+                        layout.card_h,
+                        x,
+                        y,
+                    ));
+                    self.map_drag_settled = false;
+                }
                 if self.map_dirty || !self.map.painted {
                     let (data, theme) = (data.clone(), self.model.theme.clone());
                     self.map.paint(wu, hu, move |ctx, wf, hf| {
@@ -794,7 +932,10 @@ mod tests {
         // card = pad (240x168) + 2*8 horizontal + header 22 + 2*8 + 4 vertical.
         assert_eq!(layout.card_w, 256.0);
         assert_eq!(layout.card_h, 210.0);
-        assert_eq!(map_origin(1920.0, layout.card_w), (1644, 20));
+        assert_eq!(
+            map_origin(1920.0, 1080.0, layout.card_w, layout.card_h, &hud()),
+            (1644, 20)
+        );
         assert!(layout.header.min.y < layout.pad.min.y && layout.pad.max.y <= layout.card_h);
         // Very tall pad shrinks to fit available monitor height.
         let tall = PadMapData {
@@ -812,6 +953,32 @@ mod tests {
         };
         let l3 = pad_map_layout(1920.0, 1080.0, &wide);
         assert!(l3.pad.width() > 0.0 && l3.card_w <= 256.0 + 1e-3);
+    }
+
+    #[test]
+    fn pad_map_position_normalization_and_clamping() {
+        let h = hud();
+        let (w, hh) = (256.0f32, 210.0f32);
+        assert_eq!(map_origin(1920.0, 1080.0, w, hh, &h), (1644, 20));
+        let mut left = h.clone();
+        left.pad_map_x = 0.0;
+        left.pad_map_y = 1.0;
+        assert_eq!(map_origin(1920.0, 1080.0, w, hh, &left), (20, 850));
+        let mut mid = h.clone();
+        mid.pad_map_x = 0.5;
+        mid.pad_map_y = 0.5;
+        assert_eq!(map_origin(1920.0, 1080.0, w, hh, &mid), (832, 435));
+        // Dragging past edges clamps to the 20px inset travel area.
+        assert_eq!(
+            clamp_map_origin(1920.0, 1080.0, w, hh, -500.0, 5000.0),
+            (20, 850)
+        );
+        assert_eq!(
+            clamp_map_origin(1920.0, 1080.0, w, hh, 5000.0, -500.0),
+            (1644, 20)
+        );
+        let (nx, ny) = normalized_map_origin(1920.0, 1080.0, w, hh, 832, 435);
+        assert!((nx - 0.5).abs() < 1e-3 && (ny - 0.5).abs() < 1e-3);
     }
 
     #[test]
