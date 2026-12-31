@@ -510,8 +510,13 @@ impl HudGl {
 
 impl Drop for HudGl {
     fn drop(&mut self) {
-        unsafe {
-            self.painter.destroy(&self.gl);
+        // Another EGL context may be current on this thread (e.g. the settings window
+        // when Apply tears down the HUD, or the HUD when the settings window closes).
+        // GL object names are per-context, so bind our own context before destroying.
+        if self.egl.make_current().is_ok() {
+            unsafe {
+                self.painter.destroy(&self.gl);
+            }
         }
         self.egl.close();
     }
