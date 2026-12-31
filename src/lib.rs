@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod config;
+pub mod config_ui;
 pub mod engine;
 pub mod gesture;
 pub mod gl;

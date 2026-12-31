@@ -50,28 +50,33 @@ fn tray_docks_and_menu_actions_work() {
     // Fake tray owner is already running at root (0,0); icon docks at (4,4) size 24x24.
     std::thread::sleep(Duration::from_millis(300));
 
-    // Geometry: icon center (16,16); menu origin (0, 26); row centers 47, 77, 107, quit 145.
+    // Geometry: icon center (16,16); menu origin (0, 26).
+    // Row centers (root): Configure 47, Pause/Resume 77, Reload 107, Pad map 137, Quit 175.
     tray.set_state(false, false);
     open_menu(&mut tray);
     click(60, 47);
+    wait_action(&mut tray, TrayAction::Configure);
+
+    open_menu(&mut tray);
+    click(60, 77);
     wait_action(&mut tray, TrayAction::TogglePause);
 
     tray.set_state(true, false);
     open_menu(&mut tray);
-    click(60, 47);
+    click(60, 77);
     wait_action(&mut tray, TrayAction::TogglePause);
 
     tray.set_state(false, false);
     open_menu(&mut tray);
-    click(60, 107);
+    click(60, 137);
     wait_action(&mut tray, TrayAction::TogglePadMap);
 
     open_menu(&mut tray);
-    click(60, 77);
+    click(60, 107);
     wait_action(&mut tray, TrayAction::ReloadConfig);
 
     open_menu(&mut tray);
-    click(60, 145);
+    click(60, 175);
     wait_action(&mut tray, TrayAction::Quit);
     drop(tray);
 }

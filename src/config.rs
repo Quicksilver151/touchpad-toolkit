@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::gesture::{GateConstraint, Gesture, parse_gesture};
 use crate::zones::Zone;
@@ -228,7 +228,7 @@ pub struct Config {
     pub docks: Vec<Dock>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct RawConfig {
     device: RawDevice,
@@ -241,7 +241,7 @@ struct RawConfig {
     docks: Vec<RawDock>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawDevice {
     mode: String,
@@ -269,7 +269,7 @@ impl Default for RawDevice {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawEngine {
     swipe_threshold_mm: f64,
@@ -299,13 +299,13 @@ impl Default for RawEngine {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawZone {
     rect: [f64; 4],
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawHud {
     item_width: f64,
@@ -343,48 +343,48 @@ impl Default for RawHud {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawBinding {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     gesture: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     end_zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gate_zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gate_fingers: Option<u8>,
     command: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
     gesture: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     end_zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gate_zone: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gate_fingers: Option<u8>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSequence {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     window_ms: u64,
     steps: Vec<RawStep>,
     command: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAxis {
     name: String,
@@ -399,7 +399,7 @@ struct RawAxis {
     step_pct: f64,
     #[serde(default)]
     invert: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
     #[serde(default)]
     overlay: bool,
@@ -409,7 +409,7 @@ fn default_step_pct() -> f64 {
     2.0
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDock {
     name: String,
@@ -420,7 +420,7 @@ struct RawDock {
     items: Vec<RawDockItem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDockItem {
     label: String,
@@ -530,6 +530,16 @@ fn parse_trigger(
     })
 }
 
+fn trigger_to_raw_step(t: &Trigger) -> RawStep {
+    RawStep {
+        gesture: t.gesture.to_string(),
+        zone: t.zone.clone(),
+        end_zone: t.end_zone.clone(),
+        gate_zone: t.gate.as_ref().map(|g| g.zone.clone()),
+        gate_fingers: t.gate.as_ref().map(|g| g.fingers),
+    }
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(text).map_err(|e| ConfigError::new(e.to_string()))?;
@@ -538,6 +548,131 @@ impl Config {
 
     pub fn template() -> &'static str {
         DEFAULT_CONFIG_TEMPLATE
+    }
+
+    /// Serialize the typed config to the canonical TOML schema (used by the GUI/raw view).
+    pub fn to_toml_string(&self) -> Result<String, ConfigError> {
+        let mode = match self.device.mode {
+            DeviceMode::Auto => "auto",
+            DeviceMode::All => "all",
+            DeviceMode::Name => "name",
+            DeviceMode::Path => "path",
+        };
+        let raw = RawConfig {
+            device: RawDevice {
+                mode: mode.into(),
+                name: self.device.name.clone(),
+                path: self.device.path.clone(),
+                swap_xy: self.device.swap_xy,
+                invert_x: self.device.invert_x,
+                invert_y: self.device.invert_y,
+                width_mm: self.device.width_mm,
+                height_mm: self.device.height_mm,
+            },
+            engine: RawEngine {
+                swipe_threshold_mm: self.engine.swipe_threshold_mm,
+                pinch_threshold_mm: self.engine.pinch_threshold_mm,
+                rotate_threshold_deg: self.engine.rotate_threshold_deg,
+                tap_max_ms: self.engine.tap_max_ms,
+                tap_slop_mm: self.engine.tap_slop_mm,
+                hold_ms: self.engine.hold_ms,
+                hold_slop_mm: self.engine.hold_slop_mm,
+                gate_slop_mm: self.engine.gate_slop_mm,
+                timeout_ms: self.engine.timeout_ms,
+            },
+            zones: self
+                .zones
+                .values()
+                .map(|z| {
+                    (
+                        z.name.clone(),
+                        RawZone {
+                            rect: [z.x * 100.0, z.y * 100.0, z.w * 100.0, z.h * 100.0],
+                        },
+                    )
+                })
+                .collect(),
+            hud: RawHud {
+                item_width: self.hud.item_width,
+                item_height: self.hud.item_height,
+                item_gap: self.hud.item_gap,
+                padding: self.hud.padding,
+                margin_top: self.hud.margin_top,
+                corner_radius: self.hud.corner_radius,
+                font_size: self.hud.font_size,
+                background: self.hud.background.clone(),
+                surface: self.hud.surface.clone(),
+                border: self.hud.border.clone(),
+                text: self.hud.text.clone(),
+                accent: self.hud.accent.clone(),
+                accent_text: self.hud.accent_text.clone(),
+            },
+            bindings: self
+                .bindings
+                .iter()
+                .map(|b| RawBinding {
+                    name: Some(b.name.clone()),
+                    gesture: b.trigger.gesture.to_string(),
+                    zone: b.trigger.zone.clone(),
+                    end_zone: b.trigger.end_zone.clone(),
+                    gate_zone: b.trigger.gate.as_ref().map(|g| g.zone.clone()),
+                    gate_fingers: b.trigger.gate.as_ref().map(|g| g.fingers),
+                    command: b.command.clone(),
+                })
+                .collect(),
+            sequences: self
+                .sequences
+                .iter()
+                .map(|sq| RawSequence {
+                    name: Some(sq.name.clone()),
+                    window_ms: sq.window_ms,
+                    steps: sq.steps.iter().map(trigger_to_raw_step).collect(),
+                    command: sq.command.clone(),
+                })
+                .collect(),
+            axes: self
+                .axes
+                .iter()
+                .map(|a| RawAxis {
+                    name: a.name.clone(),
+                    zone: a.zone.clone(),
+                    axis: a.axis.as_str().into(),
+                    fingers: a.fingers,
+                    mode: a.mode.as_str().into(),
+                    command: a.command.clone(),
+                    hold_ms: a.hold_ms,
+                    step_pct: a.step_pct,
+                    invert: a.invert,
+                    label: Some(a.label.clone()),
+                    overlay: a.overlay,
+                })
+                .collect(),
+            docks: self
+                .docks
+                .iter()
+                .map(|d| RawDock {
+                    name: d.name.clone(),
+                    zone: d.zone.clone(),
+                    fingers: d.fingers,
+                    hold_ms: d.hold_ms,
+                    items: d
+                        .items
+                        .iter()
+                        .map(|it| RawDockItem {
+                            label: it.label.clone(),
+                            command: it.command.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        toml::to_string_pretty(&raw)
+            .map_err(|e| ConfigError::new(format!("cannot serialize config: {e}")))
+    }
+
+    /// Re-validate the current typed config through the canonical parser.
+    pub fn validate_roundtrip(&self) -> Result<Config, ConfigError> {
+        Config::parse(&self.to_toml_string()?)
     }
 
     fn from_raw(raw: RawConfig) -> Result<Self, ConfigError> {

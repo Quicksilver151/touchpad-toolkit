@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use crate::actions::{Executor, commands_for_output};
 use crate::config::{Config, load_config};
+use crate::config_ui::{ConfigUi, UiAction};
 use crate::engine::{Contact, Engine, Output};
 use crate::hud::{Hud, PadMapData};
 use crate::input;
@@ -280,7 +281,38 @@ fn reset_engines(runtimes: &mut [DeviceRuntime]) {
     }
 }
 
-/// Transactionally reload: validate, open new devices, build new HUD, then swap.
+/// Transactionally install an already validated config: open new devices and build the
+/// new HUD before swapping; any failure leaves the running session untouched.
+fn apply_config(
+    new_cfg: Config,
+    config: &mut Config,
+    runtimes: &mut Vec<DeviceRuntime>,
+    hud: &mut Option<Hud>,
+    headless: bool,
+    paused: bool,
+    show_pad_map: bool,
+) -> Result<(), String> {
+    let devices = input::select_and_open(&new_cfg.device)?;
+    let mut new_rts = build_runtimes(devices, &new_cfg);
+    if paused {
+        reset_engines(&mut new_rts);
+    }
+    let new_hud = if headless {
+        None
+    } else {
+        let mut h = Hud::new(new_cfg.hud.clone())?;
+        if show_pad_map {
+            h.set_pad_map(pad_map_data(&new_rts, &new_cfg, paused));
+        }
+        Some(h)
+    };
+    *config = new_cfg;
+    *runtimes = new_rts;
+    *hud = new_hud;
+    Ok(())
+}
+
+/// Transactionally reload from disk: validate, open new devices, build new HUD, then swap.
 fn try_reload(
     config_path: &Path,
     config: &mut Config,
@@ -291,25 +323,15 @@ fn try_reload(
     show_pad_map: bool,
 ) -> Result<(), String> {
     let new_cfg = load_config(config_path).map_err(|e| e.to_string())?;
-    let devices = input::select_and_open(&new_cfg.device)?;
-    let mut new_rts = build_runtimes(devices, &new_cfg);
-    if paused {
-        reset_engines(&mut new_rts);
-    }
-    let mut new_hud = if headless {
-        None
-    } else {
-        let mut h = Hud::new(new_cfg.hud.clone())?;
-        if show_pad_map {
-            h.set_pad_map(pad_map_data(&new_rts, &new_cfg, paused));
-        }
-        Some(h)
-    };
-    let _ = new_hud.as_mut();
-    *config = new_cfg;
-    *runtimes = new_rts;
-    *hud = new_hud;
-    Ok(())
+    apply_config(
+        new_cfg,
+        config,
+        runtimes,
+        hud,
+        headless,
+        paused,
+        show_pad_map,
+    )
 }
 
 /// Run the daemon (headless or with X11 HUD/tray) until SIGINT/SIGTERM, tray Quit,
@@ -354,6 +376,7 @@ pub fn run_daemon(
             }
         }
     };
+    let mut config_ui: Option<ConfigUi> = None;
     let signals = SignalPipe::install()?;
     let start = Instant::now();
     eprintln!(
@@ -424,6 +447,13 @@ pub fn run_daemon(
             });
             pfds.len() - 1
         });
+        if let Some(ui) = config_ui.as_ref() {
+            pfds.push(libc::pollfd {
+                fd: ui.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
         if rc < 0 {
             let err = io::Error::last_os_error();
@@ -487,6 +517,22 @@ pub fn run_daemon(
                 let action = tray.as_mut().and_then(|t| t.poll_action());
                 let Some(action) = action else { break };
                 match action {
+                    TrayAction::Configure => {
+                        if let Some(ui) = config_ui.as_mut() {
+                            ui.raise();
+                        } else {
+                            match ConfigUi::open(config_path, &config) {
+                                Ok(ui) => {
+                                    ui.raise();
+                                    config_ui = Some(ui);
+                                    eprintln!("touchpad-toolkit: settings window opened");
+                                }
+                                Err(e) => {
+                                    eprintln!("touchpad-toolkit: cannot open settings window: {e}")
+                                }
+                            }
+                        }
+                    }
                     TrayAction::TogglePause => {
                         paused = !paused;
                         if paused {
@@ -534,6 +580,37 @@ pub fn run_daemon(
                         return Ok(());
                     }
                 }
+            }
+        }
+        if let Some(ui) = config_ui.as_mut() {
+            let actions = ui.tick();
+            let mut close_ui = false;
+            for action in actions {
+                match action {
+                    UiAction::Apply(new_cfg) => {
+                        match apply_config(
+                            *new_cfg,
+                            &mut config,
+                            &mut runtimes,
+                            &mut hud,
+                            headless,
+                            paused,
+                            show_pad_map,
+                        ) {
+                            Ok(()) => eprintln!(
+                                "touchpad-toolkit: configuration applied from settings window"
+                            ),
+                            Err(e) => eprintln!(
+                                "touchpad-toolkit: apply failed (keeping previous config): {e}"
+                            ),
+                        }
+                    }
+                    UiAction::Close => close_ui = true,
+                }
+            }
+            if close_ui {
+                config_ui = None;
+                eprintln!("touchpad-toolkit: settings window closed");
             }
         }
         sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);

@@ -7,6 +7,7 @@ const ICON_SIZE: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
+    Configure,
     ReloadConfig,
     TogglePause,
     TogglePadMap,
@@ -107,7 +108,7 @@ mod platform {
 
     const ICON_PX: u16 = 24;
     const MENU_W: u16 = 220;
-    const MENU_H: u16 = 140;
+    const MENU_H: u16 = 170;
     const PAD_TOP: i16 = 6;
     const ITEM_H: i16 = 30;
     const SEP_H: i16 = 8;
@@ -537,7 +538,7 @@ mod platform {
             );
             let labels = self.labels();
             for (index, (label, y, height)) in labels.iter().enumerate() {
-                if index == 3 {
+                if index == 4 {
                     fill_rect(
                         &mut self.pixels,
                         w,
@@ -586,29 +587,30 @@ mod platform {
             );
         }
 
-        fn labels(&self) -> [(&'static str, i16, i16); 5] {
+        fn labels(&self) -> [(&'static str, i16, i16); 6] {
             [
+                ("Configure...", PAD_TOP, ITEM_H),
                 (
                     if self.paused {
                         "Resume gestures"
                     } else {
                         "Pause gestures"
                     },
-                    PAD_TOP,
+                    PAD_TOP + ITEM_H,
                     ITEM_H,
                 ),
-                ("Reload config", PAD_TOP + ITEM_H, ITEM_H),
+                ("Reload config", PAD_TOP + ITEM_H * 2, ITEM_H),
                 (
                     if self.pad_map_visible {
                         "Hide pad map"
                     } else {
                         "Show pad map"
                     },
-                    PAD_TOP + ITEM_H * 2,
+                    PAD_TOP + ITEM_H * 3,
                     ITEM_H,
                 ),
-                ("", PAD_TOP + ITEM_H * 3, SEP_H),
-                ("Quit", PAD_TOP + ITEM_H * 3 + SEP_H, ITEM_H),
+                ("", PAD_TOP + ITEM_H * 4, SEP_H),
+                ("Quit", PAD_TOP + ITEM_H * 4 + SEP_H, ITEM_H),
             ]
         }
     }
@@ -677,7 +679,7 @@ mod platform {
         if y < 0 {
             return None;
         }
-        for index in [0usize, 1, 2] {
+        for index in [0usize, 1, 2, 3] {
             if y < ITEM_H {
                 return Some(index);
             }
@@ -687,15 +689,16 @@ mod platform {
             return None;
         }
         y -= SEP_H;
-        if y < ITEM_H { Some(4) } else { None }
+        if y < ITEM_H { Some(5) } else { None }
     }
 
     fn action_at(x: i16, y: i16) -> Option<TrayAction> {
         match item_at(x, y) {
-            Some(0) => Some(TrayAction::TogglePause),
-            Some(1) => Some(TrayAction::ReloadConfig),
-            Some(2) => Some(TrayAction::TogglePadMap),
-            Some(4) => Some(TrayAction::Quit),
+            Some(0) => Some(TrayAction::Configure),
+            Some(1) => Some(TrayAction::TogglePause),
+            Some(2) => Some(TrayAction::ReloadConfig),
+            Some(3) => Some(TrayAction::TogglePadMap),
+            Some(5) => Some(TrayAction::Quit),
             _ => None,
         }
     }
@@ -770,6 +773,7 @@ mod tests {
             }
         }
         for label in [
+            "Configure...",
             "Reload config",
             "Pause gestures",
             "Resume gestures",
