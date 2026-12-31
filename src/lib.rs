@@ -12,4 +12,6 @@ pub mod input;
 pub mod replay;
 pub mod session;
 pub mod trace;
+pub mod tray;
+pub mod tray_font;
 pub mod zones;

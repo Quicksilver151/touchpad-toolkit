@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Instant;
 
 use crate::actions::{Executor, commands_for_output};
-use crate::config::Config;
+use crate::config::{Config, load_config};
 use crate::engine::{Contact, Engine, Output};
 use crate::hud::{Hud, PadMapData};
-use crate::input::{OpenTouchpad, select_and_open};
+use crate::input;
+use crate::input::OpenTouchpad;
+use crate::tray::{Tray, TrayAction};
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
@@ -221,7 +223,7 @@ fn apply_hud_outputs(hud: &mut Option<Hud>, outs: &[Output], config: &Config) {
     }
 }
 
-fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config) -> Option<PadMapData> {
+fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config, paused: bool) -> Option<PadMapData> {
     let rt = runtimes.first()?;
     Some(PadMapData {
         device: rt.open.name.clone(),
@@ -229,30 +231,33 @@ fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config) -> Option<PadMapDat
         height_mm: rt.open.geometry().height_mm,
         zones: config.zones.clone(),
         contacts: rt.contacts.iter().map(|c| (c.x, c.y)).collect(),
-        paused: false,
+        paused,
     })
 }
 
-/// Run the daemon (headless or with X11 HUD) until SIGINT/SIGTERM, device loss, or error.
-/// When `headless` is false the X11 overlay is created; failure to create it is a startup
-/// error. A failure while initializing/painting GL disables the HUD with a warning and
-/// keeps gestures/actions running.
-pub fn run_daemon(
-    config_path: &Path,
+fn sync_hud(
+    hud: &mut Option<Hud>,
+    runtimes: &[DeviceRuntime],
     config: &Config,
-    dry_run: bool,
-    verbose: bool,
-    headless: bool,
     show_pad_map: bool,
-) -> Result<(), String> {
-    let _lock = acquire_instance_lock()?;
-    let devices = select_and_open(&config.device)?;
-    let config_dir = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut executor = Executor::new(config_dir, dry_run, verbose);
-    let mut runtimes: Vec<DeviceRuntime> = devices
+    paused: bool,
+) {
+    if let Some(h) = hud.as_mut() {
+        h.set_pad_map(if show_pad_map {
+            pad_map_data(runtimes, config, paused)
+        } else {
+            None
+        });
+        h.process_events();
+        if let Err(e) = h.sync() {
+            eprintln!("touchpad-toolkit: HUD disabled: {e}");
+            *hud = None;
+        }
+    }
+}
+
+fn build_runtimes(devices: Vec<OpenTouchpad>, config: &Config) -> Vec<DeviceRuntime> {
+    devices
         .into_iter()
         .map(|open| {
             let engine = Engine::new(
@@ -266,22 +271,95 @@ pub fn run_daemon(
                 contacts: Vec::new(),
             }
         })
-        .collect();
+        .collect()
+}
+
+fn reset_engines(runtimes: &mut [DeviceRuntime]) {
+    for rt in runtimes {
+        let _ = rt.engine.reset();
+    }
+}
+
+/// Transactionally reload: validate, open new devices, build new HUD, then swap.
+fn try_reload(
+    config_path: &Path,
+    config: &mut Config,
+    runtimes: &mut Vec<DeviceRuntime>,
+    hud: &mut Option<Hud>,
+    headless: bool,
+    paused: bool,
+    show_pad_map: bool,
+) -> Result<(), String> {
+    let new_cfg = load_config(config_path).map_err(|e| e.to_string())?;
+    let devices = input::select_and_open(&new_cfg.device)?;
+    let mut new_rts = build_runtimes(devices, &new_cfg);
+    if paused {
+        reset_engines(&mut new_rts);
+    }
+    let mut new_hud = if headless {
+        None
+    } else {
+        let mut h = Hud::new(new_cfg.hud.clone())?;
+        if show_pad_map {
+            h.set_pad_map(pad_map_data(&new_rts, &new_cfg, paused));
+        }
+        Some(h)
+    };
+    let _ = new_hud.as_mut();
+    *config = new_cfg;
+    *runtimes = new_rts;
+    *hud = new_hud;
+    Ok(())
+}
+
+/// Run the daemon (headless or with X11 HUD/tray) until SIGINT/SIGTERM, tray Quit,
+/// device loss, or an error. Headless needs no X11/tray. For non-headless, failure to
+/// create the HUD is a startup error; tray absence is non-fatal and retried on tray
+/// manager announcements. A failure while initializing/painting GL disables the HUD with
+/// a warning and keeps gestures/actions running.
+pub fn run_daemon(
+    config_path: &Path,
+    initial_config: &Config,
+    dry_run: bool,
+    verbose: bool,
+    headless: bool,
+    mut show_pad_map: bool,
+) -> Result<(), String> {
+    let _lock = acquire_instance_lock()?;
+    let mut config = initial_config.clone();
+    let config_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut executor = Executor::new(config_dir, dry_run, verbose);
+    let mut runtimes = build_runtimes(input::select_and_open(&config.device)?, &config);
+    let mut paused = false;
     let mut hud: Option<Hud> = if headless {
         None
     } else {
         let mut h = Hud::new(config.hud.clone())?;
         if show_pad_map {
-            h.set_pad_map(pad_map_data(&runtimes, config));
+            h.set_pad_map(pad_map_data(&runtimes, &config, paused));
         }
         Some(h)
+    };
+    let mut tray: Option<Tray> = if headless {
+        None
+    } else {
+        match Tray::new() {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("touchpad-toolkit: tray unavailable (continuing without icon): {e}");
+                None
+            }
+        }
     };
     let signals = SignalPipe::install()?;
     let start = Instant::now();
     eprintln!(
         "touchpad-toolkit: running {}{} with {} device(s){}",
         if headless { "headless" } else { "with X11 HUD" },
-        if show_pad_map && !headless {
+        if !headless && show_pad_map {
             " (pad map shown)"
         } else {
             ""
@@ -290,35 +368,27 @@ pub fn run_daemon(
         if dry_run { " (dry-run)" } else { "" }
     );
 
-    let sync_hud = |hud: &mut Option<Hud>, runtimes: &[DeviceRuntime], config: &Config| {
-        if let Some(h) = hud.as_mut() {
-            if show_pad_map || h.has_visible_popup() {
-                h.set_pad_map(if show_pad_map {
-                    pad_map_data(runtimes, config)
-                } else {
-                    None
-                });
-            }
-            h.process_events();
-            if let Err(e) = h.sync() {
-                eprintln!("touchpad-toolkit: HUD disabled: {e}");
-                *hud = None;
-            }
-        }
-    };
-
     loop {
         let now = now_ms(start);
-        for rt in &mut runtimes {
-            let outs = rt.engine.advance(now);
-            apply_hud_outputs(&mut hud, &outs, config);
-            dispatch_outputs(outs, config, &mut executor, verbose);
+        if !paused {
+            for rt in &mut runtimes {
+                let outs = rt.engine.advance(now);
+                apply_hud_outputs(&mut hud, &outs, &config);
+                dispatch_outputs(outs, &config, &mut executor, verbose);
+            }
         }
-        sync_hud(&mut hud, &runtimes, config);
-        let next_deadline = runtimes
-            .iter()
-            .filter_map(|r| r.engine.next_deadline_ms())
-            .min();
+        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+        if let Some(t) = tray.as_mut() {
+            t.set_state(paused, show_pad_map);
+        }
+        let next_deadline = if paused {
+            None
+        } else {
+            runtimes
+                .iter()
+                .filter_map(|r| r.engine.next_deadline_ms())
+                .min()
+        };
         let timeout = match next_deadline {
             Some(deadline) if deadline <= now => 0,
             Some(deadline) => (deadline - now).min(i32::MAX as u64) as i32,
@@ -341,6 +411,14 @@ pub fn run_daemon(
         let hud_idx = hud.as_ref().map(|h| {
             pfds.push(libc::pollfd {
                 fd: h.raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            pfds.len() - 1
+        });
+        let tray_idx = tray.as_ref().and_then(|t| t.borrowed_fd()).map(|fd| {
+            pfds.push(libc::pollfd {
+                fd: std::os::fd::AsRawFd::as_raw_fd(&fd),
                 events: libc::POLLIN,
                 revents: 0,
             });
@@ -375,9 +453,17 @@ pub fn run_daemon(
                     Ok(frames) => {
                         for frame in frames {
                             rt.contacts = frame.clone();
-                            let outs = rt.engine.on_frame(now, &frame);
-                            apply_hud_outputs(&mut hud, &outs, config);
-                            dispatch_outputs(outs, config, &mut executor, verbose);
+                            if paused {
+                                // Keep engines synchronized with all-up frames so resume is
+                                // gated on an all-contacts-up observation only when needed.
+                                if frame.is_empty() {
+                                    let _ = rt.engine.on_frame(now, &[]);
+                                }
+                            } else {
+                                let outs = rt.engine.on_frame(now, &frame);
+                                apply_hud_outputs(&mut hud, &outs, &config);
+                                dispatch_outputs(outs, &config, &mut executor, verbose);
+                            }
                         }
                     }
                     Err(e) => {
@@ -394,7 +480,63 @@ pub fn run_daemon(
         {
             h.process_events();
         }
-        sync_hud(&mut hud, &runtimes, config);
+        if let Some(idx) = tray_idx
+            && pfds[idx].revents & libc::POLLIN != 0
+        {
+            loop {
+                let action = tray.as_mut().and_then(|t| t.poll_action());
+                let Some(action) = action else { break };
+                match action {
+                    TrayAction::TogglePause => {
+                        paused = !paused;
+                        if paused {
+                            reset_engines(&mut runtimes);
+                            if let Some(h) = hud.as_mut() {
+                                h.clear_popup();
+                            }
+                        }
+                        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+                        if let Some(t) = tray.as_mut() {
+                            t.set_state(paused, show_pad_map);
+                        }
+                        eprintln!(
+                            "touchpad-toolkit: gestures {}",
+                            if paused { "paused" } else { "resumed" }
+                        );
+                    }
+                    TrayAction::TogglePadMap => {
+                        show_pad_map = !show_pad_map;
+                        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
+                        if let Some(t) = tray.as_mut() {
+                            t.set_state(paused, show_pad_map);
+                        }
+                        eprintln!(
+                            "touchpad-toolkit: pad map {}",
+                            if show_pad_map { "shown" } else { "hidden" }
+                        );
+                    }
+                    TrayAction::ReloadConfig => match try_reload(
+                        config_path,
+                        &mut config,
+                        &mut runtimes,
+                        &mut hud,
+                        headless,
+                        paused,
+                        show_pad_map,
+                    ) {
+                        Ok(()) => eprintln!("touchpad-toolkit: config reloaded"),
+                        Err(e) => eprintln!(
+                            "touchpad-toolkit: reload failed (keeping previous config): {e}"
+                        ),
+                    },
+                    TrayAction::Quit => {
+                        eprintln!("touchpad-toolkit: quitting from tray");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        sync_hud(&mut hud, &runtimes, &config, show_pad_map, paused);
         executor.reap_ready();
     }
 }
