@@ -1224,7 +1224,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         state.active_zone = Some(name.clone());
                         state.rename_buf = name.clone();
                     }
-                    if ui.small_button("delete").clicked() {
+                    if traced_button(ui, &format!("delete-zone-{name}"), true, "delete") {
                         state.draft.zones.remove(name);
                         if state.active_zone.as_deref() == Some(name.as_str()) {
                             state.active_zone = None;
@@ -1241,7 +1241,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             commit_rename = true;
                         }
-                        if ui.button("Rename").clicked() {
+                        if traced_button(ui, "rename-zone", true, "Rename") {
                             commit_rename = true;
                         }
                     });
@@ -1294,7 +1294,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                     });
                 }
             }
-            if ui.button("Add zone").clicked() {
+            if traced_button(ui, "add-zone", true, "Add zone") {
                 let mut n = 1;
                 let name = loop {
                     let c = format!("zone-{n}");
@@ -1404,7 +1404,7 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
                 ui.strong(format!("Binding {}", i + 1));
                 ui.label("Name:");
                 ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(160.0));
-                if ui.small_button("delete").clicked() {
+                if traced_button(ui, &format!("delete-binding-{i}"), true, "delete") {
                     remove = Some(i);
                 }
             });
@@ -1422,7 +1422,7 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
     if let Some(i) = remove {
         state.draft.bindings.remove(i);
     }
-    if ui.button("Add binding").clicked() {
+    if traced_button(ui, "add-binding", true, "Add binding") {
         let n = state.draft.bindings.len() + 1;
         state.draft.bindings.push(Binding {
             name: format!("binding-{n}"),
@@ -1455,7 +1455,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
                         .range(50..=10000)
                         .speed(10),
                 );
-                if ui.small_button("delete").clicked() {
+                if traced_button(ui, &format!("delete-sequence-{i}"), true, "delete") {
                     remove_seq = Some(i);
                 }
             });
@@ -1467,7 +1467,9 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
                     ui.vertical(|ui| {
                         trigger_controls(ui, &format!("seq-{i}-step-{j}"), st, &zones);
                     });
-                    if can_remove_step && ui.small_button("remove").clicked() {
+                    if can_remove_step
+                        && traced_button(ui, &format!("remove-step-{i}-{j}"), true, "remove")
+                    {
                         remove_step = Some(j);
                     }
                 });
@@ -1475,7 +1477,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
             if let Some(j) = remove_step {
                 sq.steps.remove(j);
             }
-            if sq.steps.len() < 6 && ui.button("Add step").clicked() {
+            if sq.steps.len() < 6 && traced_button(ui, &format!("add-step-{i}"), true, "Add step") {
                 sq.steps.push(Trigger {
                     gesture: parse_gesture("4-finger-tap").unwrap(),
                     zone: None,
@@ -1496,7 +1498,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
     if let Some(i) = remove_seq {
         state.draft.sequences.remove(i);
     }
-    if ui.button("Add sequence").clicked() {
+    if traced_button(ui, "add-sequence", true, "Add sequence") {
         let n = state.draft.sequences.len() + 1;
         state.draft.sequences.push(Sequence {
             name: format!("sequence-{n}"),
@@ -1536,7 +1538,7 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                 ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(120.0));
                 ui.label("Zone:");
                 required_zone_combo(ui, &format!("axis-{i}-zone"), &mut a.zone, &zones);
-                if ui.small_button("delete").clicked() {
+                if traced_button(ui, &format!("delete-axis-{i}"), true, "delete") {
                     remove = Some(i);
                 }
             });
@@ -1589,7 +1591,7 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     if let Some(i) = remove {
         state.draft.axes.remove(i);
     }
-    if ui.button("Add axis").clicked() && !zones.is_empty() {
+    if traced_button(ui, "add-axis", true, "Add axis") && !zones.is_empty() {
         let n = state.draft.axes.len() + 1;
         state.draft.axes.push(Axis {
             name: format!("axis-{n}"),
@@ -1629,7 +1631,7 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                         .range(0..=5000)
                         .speed(10),
                 );
-                if ui.small_button("delete").clicked() {
+                if traced_button(ui, &format!("delete-dock-{i}"), true, "delete") {
                     remove = Some(i);
                 }
             });
@@ -1637,24 +1639,26 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
             let can_remove_item = d.items.len() > 1;
             for (j, it) in d.items.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
+                    if can_remove_item
+                        && traced_button(ui, &format!("remove-item-{i}-{j}"), true, "remove")
+                    {
+                        rm_item = Some(j);
+                    }
                     ui.label(format!("Item {}:", j + 1));
                     ui.label("Label:");
-                    ui.add(egui::TextEdit::singleline(&mut it.label).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut it.label).desired_width(90.0));
                     ui.label("Command:");
                     ui.add(
                         egui::TextEdit::singleline(&mut it.command)
-                            .desired_width(380.0)
+                            .desired_width(240.0)
                             .code_editor(),
                     );
-                    if can_remove_item && ui.small_button("remove").clicked() {
-                        rm_item = Some(j);
-                    }
                 });
             }
             if let Some(j) = rm_item {
                 d.items.remove(j);
             }
-            if d.items.len() < 12 && ui.button("Add item").clicked() {
+            if d.items.len() < 12 && traced_button(ui, &format!("add-item-{i}"), true, "Add item") {
                 d.items.push(DockItem {
                     label: format!("Item {}", d.items.len() + 1),
                     command: "true".into(),
@@ -1665,7 +1669,7 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
     if let Some(i) = remove {
         state.draft.docks.remove(i);
     }
-    if ui.button("Add dock").clicked() && !zones.is_empty() {
+    if traced_button(ui, "add-dock", true, "Add dock") && !zones.is_empty() {
         let n = state.draft.docks.len() + 1;
         state.draft.docks.push(Dock {
             name: format!("dock-{n}"),
@@ -1753,16 +1757,16 @@ fn page_raw(ui: &mut egui::Ui, state: &mut UiState) {
     ui.label("Effective canonical TOML for the current draft. Edit and load to replace the draft; Apply/Save validates with the normal parser.");
     ui.separator();
     egui::ScrollArea::vertical()
-        .max_height(430.0)
+        .max_height(380.0)
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut state.raw_text)
                     .code_editor()
                     .desired_width(f32::INFINITY)
-                    .desired_rows(28),
+                    .desired_rows(18),
             );
         });
-    if ui.button("Load raw TOML into draft").clicked() {
+    if traced_button(ui, "raw-load", true, "Load raw TOML into draft") {
         match Config::parse(&state.raw_text) {
             Ok(cfg) => {
                 state.draft = cfg;
@@ -2339,6 +2343,102 @@ mod tests {
         let _ = click_named(&ctx, &mut st, &mut t, "confirm");
         assert!(st.close);
         assert_eq!(st.confirm, None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn headless_ui_edit_buttons_for_every_page_and_raw_load() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpt-ui-pages-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let cfg = Config::parse("[zones]\ntop-edge = { rect = [0, 0, 100, 12] }\n").unwrap();
+        fs::write(&path, cfg.to_toml_string().unwrap()).unwrap();
+        let mut st = UiState::new(&path, &cfg);
+        let ctx = Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut t = 0.0f64;
+        let _ = frame(&ctx, &mut st, vec![], t);
+
+        // Bindings add/delete.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-bindings");
+        assert_eq!(st.page, Page::Bindings);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-binding");
+        assert_eq!(st.draft.bindings.len(), 1);
+        assert_eq!(st.draft.bindings[0].name, "binding-1");
+        let _ = click_named(&ctx, &mut st, &mut t, "delete-binding-0");
+        assert!(st.draft.bindings.is_empty());
+
+        // Sequences add/delete + steps add/remove.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-sequences");
+        assert_eq!(st.page, Page::Sequences);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-sequence");
+        assert_eq!(st.draft.sequences.len(), 1);
+        assert_eq!(st.draft.sequences[0].steps.len(), 2);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-step-0");
+        assert_eq!(st.draft.sequences[0].steps.len(), 3);
+        let _ = click_named(&ctx, &mut st, &mut t, "remove-step-0-2");
+        assert_eq!(st.draft.sequences[0].steps.len(), 2);
+        let _ = click_named(&ctx, &mut st, &mut t, "delete-sequence-0");
+        assert!(st.draft.sequences.is_empty());
+
+        // Axes add/delete (uses existing zone).
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-axes");
+        assert_eq!(st.page, Page::Axes);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-axis");
+        assert_eq!(st.draft.axes.len(), 1);
+        assert_eq!(st.draft.axes[0].zone, "top-edge");
+        let _ = click_named(&ctx, &mut st, &mut t, "delete-axis-0");
+        assert!(st.draft.axes.is_empty());
+
+        // Docks add/delete, items add/remove.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-docks");
+        assert_eq!(st.page, Page::Docks);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-dock");
+        assert_eq!(st.draft.docks.len(), 1);
+        assert_eq!(st.draft.docks[0].items.len(), 1);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-item-0");
+        assert_eq!(st.draft.docks[0].items.len(), 2);
+        let _ = click_named(&ctx, &mut st, &mut t, "remove-item-0-1");
+        assert_eq!(st.draft.docks[0].items.len(), 1);
+        let _ = click_named(&ctx, &mut st, &mut t, "delete-dock-0");
+        assert!(st.draft.docks.is_empty());
+
+        // Device zones add/delete via pad-map page.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-device");
+        assert_eq!(st.page, Page::Device);
+        let _ = click_named(&ctx, &mut st, &mut t, "add-zone");
+        assert_eq!(st.draft.zones.len(), 2);
+        assert!(st.draft.zones.contains_key("zone-1"));
+        let _ = click_named(&ctx, &mut st, &mut t, "delete-zone-zone-1");
+        assert_eq!(st.draft.zones.len(), 1);
+        assert!(!st.draft.zones.contains_key("zone-1"));
+
+        // Raw TOML page: load valid draft, reject invalid without touching draft.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-raw");
+        assert_eq!(st.page, Page::Raw);
+        // One layout frame lets the Raw page refresh its text from the draft before editing.
+        let _ = frame(&ctx, &mut st, vec![], t);
+        let mut edited = st.draft.clone();
+        edited.engine.hold_ms = 777;
+        st.raw_text = edited.to_toml_string().unwrap();
+        let _ = click_named(&ctx, &mut st, &mut t, "raw-load");
+        assert_eq!(st.draft.engine.hold_ms, 777);
+        let before = st.draft.clone();
+        st.raw_text = "not = valid = toml".into();
+        let _ = click_named(&ctx, &mut st, &mut t, "raw-load");
+        assert_eq!(st.draft, before);
+        assert!(
+            st.status
+                .as_ref()
+                .is_some_and(|(m, ok)| !*ok && m.contains("Raw TOML error"))
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
