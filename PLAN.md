@@ -1,8 +1,9 @@
 # PLAN.md — Touchpad Toolkit
 
-**Status:** Program specification (MVP + post-MVP scope). Phase 0 (documentation + Nix
-dev shell) and Phase 1 (pure config/grammar/engine/trace core) are complete. Phases 2–5
-form the MVP and are gated on owner go-ahead; phases 6–8 are post-MVP. This file owns
+**Status:** Program specification (MVP + post-MVP scope). Phases 0–3 are implemented
+(Phase 3 session-level lifecycle verification and some Phase 4 QA are pending environment
+access). Phase 5 settings-window code is implemented and smoke-verified on private Xvfb;
+interactive/budget/real-desktop verification remains open. Phases 6–8 are post-MVP. This file owns
 behavior and design decisions; task ordering and verification evidence live in
 `ROADMAP.md`; working rules for agents live in `AGENTS.md`.
 
@@ -1261,8 +1262,8 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   - **Reload config**
   - **Show pad map** / **Hide pad map**
   - **Quit**
-  (During Phases 1–4, before the Phase 5 GUI lands, Configure… is not shown; the final
-  MVP menu includes it.)
+  Configure… is shown in the tray menu once the Phase 5 settings window is available
+  (implemented; see §7.6).
 - Pause semantics: entering pause cancels any pending/open control (dock or axis) without
   commit/update dispatch and stops binding, sequence, control, and top-centre HUD
   activity; raw contacts keep flowing to the pad map if visible; engines/sequence progress
