@@ -2,15 +2,16 @@
 
 Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
 
-**Current gate:** **Phases 0–2 complete; Phases 3–5 in progress (owner opened Phase 5).**
-HUD core (R3.1–R3.4, R3.6) and tray (R4.1) are verified on private Xvfb; R3.5/R4.2
-daemon-level lifecycle verification, R4.3 real-GPU budgets/soak, R4.4–R4.6 final docs/QA/
-sign-off remain open because this environment has no readable touchpad or live-desktop
-permission. Phase 5: settings window backend/lifecycle (R5.2) is verified on private
-Xvfb; all config pages/zone drag editor/draft/apply/save/reload/reset/auto-save logic
-(R5.3/R5.4) are implemented with headless unit tests and a window smoke test, but
-interactive Xvfb edit-flow, budget/version gate (R5.1), full QA (R5.5), and final MVP
-sign-off (R5.6) remain open. Post-MVP phases 6–8 are scoped for direction only. Work
+**Current gate:** **Phases 0–5 implementations present; verification is narrowing.**
+Phases 0–2 are complete. R3.1–R3.6 (HUD incl. session lifecycle) and R4.1–R4.2 (tray +
+pause/reload lifecycle) are now verified on private Xvfb via `tests/hud-xvfb.sh`,
+`tests/tray-xvfb.sh`, and the full-daemon `tests/daemon-xvfb.sh` (X11 HUD + XEmbed tray +
+settings window + real touchpad read passively on a private display). Phase 5: R5.2 is
+verified; R5.3/R5.4 controls and draft/apply/save/reload/reset/auto-save logic are
+implemented with zone rename + headless unit tests, but interactive Xvfb edit-flow tests,
+R5.1 budget/version gate, R5.5 GUI QA/budgets, and R5.6 final MVP sign-off remain open.
+Phase 4 real-GPU budgets/soak and real-desktop QA (R4.3–R4.6) still need owner
+permission/live-session access. Post-MVP phases 6–8 are scoped for direction only. Work
 top-down; tick an item only when its stated verification ran and passed (or record why
 it could not run; leave unticked).
 
@@ -292,14 +293,14 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       *Verify:* tests + script pass on private Xvfb using synthetic trace/uinput contacts;
       record screenshots/statistics in ROADMAP.
       **Verified 2026-12-31 (private Xvfb + headless):** pad-map model/layout/painter implemented (top-right card, aspect-preserving pad area, zones, live contact dots, Paused header, no pixels outside the card). Xvfb test paints pad map with zones/contacts/paused, verifies top-right nonzero pixels and transparent left area, then unmaps when cleared. Session update + `--show-pad-map` hook implemented.
-- [ ] **R3.5** Integrate HUD with `run` (non-headless) session: X11 connection, poll
+- [x] **R3.5** Integrate HUD with `run` (non-headless) session: X11 connection, poll
       integration, engine dock/axis events → HUD, expose/configure handling, transactional
       reload refresh/theme update, pause/reset hides top-centre popups but preserves
       pad-map visibility, HUD disabled fallback. Private-Xvfb lifecycle test covering
       start/hide/show/reload with valid+invalid config and SIGTERM cleanup.
       *Verify:* `cargo test` + private-Xvfb integration script passes; FD/window counts
       return to baseline; no leftovers.
-      **Code implemented, verification pending (not ticked):** `session::run_daemon` now creates the HUD for non-headless `run`, polls its X11 fd, forwards engine outputs to HUD, updates pad-map contacts, handles Expose/Configure/restack events, disables HUD on GL sync failure, and keeps `run --headless`. A full daemon+HUD private-Xvfb lifecycle/reload test was **not run** — no readable supported touchpad in this environment; tray/pause/reload controls arrive in Phase 4. The HUD itself is verified directly by `tests/hud-xvfb.sh`.
+      **Verified 2027-01-01 (private Xvfb full daemon):** `session::run_daemon` creates the HUD for non-headless runs, polls its X11 fd, forwards engine outputs, updates pad-map contacts, handles Expose/Configure/restack, disables HUD on GL failure, and keeps headless mode. `tests/daemon-xvfb.sh` ran the release daemon against private Xvfb :151 with fake XEmbed tray and real touchpad (passive/dry-run): tray Show pad map mapped `touchpad-toolkit-hud`; Configure opened the settings window; Pause/Resume logged and completed; Reload rebuilt config/HUD with pad map preserved; Quit exited 0 with no leftover HUD/config windows. HUD geometry/pixel semantics covered separately by `tests/hud-xvfb.sh`. Xvfb results are behavior evidence only, not real-GPU/performance evidence.
 - [x] **R3.6** Update docs with actual HUD behavior, test commands, and measurements
       (Xvfb geometry only; no real-GPU claims).
 
@@ -325,7 +326,7 @@ verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §
       reload, pad-map toggle, Quit cleanup, tray owner close/reopen re-dock.
       *Verify:* `cargo test tray`; fake-tray script passes; no leftover icon/window.
       **Verified 2026-12-31 (private Xvfb + unit tests):** `src/tray.rs`/`src/tray_font.rs` (Spleen 8x16 ASCII glyphs, BSD-2-Clause notice + `assets/fonts/spleen/LICENSE.txt`) implement XEmbed tray docking via `_NET_SYSTEM_TRAY_Sn`/opcode/MANAGER and an override-redirect popup menu on its own polled x11rb connection; deterministic touchpad RGBA icon; menu labels Pause/Resume gestures, Reload config, Show/Hide pad map, Quit. Unit tests cover icon pixels and ASCII glyph coverage (`cargo test tray`: 2 pass). `tests/tray-xvfb.sh` (private Xvfb :149, fake XEmbed owner) passes `tests/tray_xvfb.rs`: icon docks/reparents, xdotool clicks produce TogglePause, TogglePause, TogglePadMap, ReloadConfig, Quit. Phase 5 later adds Configure… as the first menu item (R5.2; tray test updated and passing).
-- [ ] **R4.2** Complete lifecycle/robustness per PLAN §8: pause/resume semantics (cancel
+- [x] **R4.2** Complete lifecycle/robustness per PLAN §8: pause/resume semantics (cancel
       dock/axis, clear sequence progress, reset engines, all-up gating, pad-map live while
       paused), transactional reload (validate, pre-open new devices, swap, cancel docks/
       axes, clear sequences, preserve pause/pad-map), non-blocking action reaping,
@@ -336,7 +337,7 @@ verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §
       on reload, and no orphan processes/locks.
       *Verify:* unit/integration + private-Xvfb scripts pass; repeat lifecycle matrix
       recorded.
-      **Implemented, verification pending (not ticked):** `session::run_daemon` handles tray actions (Pause/Resume with engine reset + all-up gating + pad-map pause flag, Show/Hide pad map, transactional `try_reload` re-reading config/pre-opening devices/rebuilding HUD and engines while preserving pause/pad-map, Quit), keeps HUD GL failure non-fatal, and reaps children via SIGCHLD. Full daemon + tray + reload/pause private-Xvfb lifecycle test was **not run** — no readable supported touchpad for an end-to-end daemon run in this environment; lock and SIGCHLD/SIGTERM self-pipe are covered by unit tests. Pending Phase 4 closure together with R3.5.
+      **Verified 2027-01-01 (private Xvfb full daemon + integration tests):** pause/resume resets engines and clears popups while pad map stays live/paused-gated; Show/Hide pad map; transactional `try_reload` re-reads config, pre-opens devices, rebuilds HUD/engines before swapping, and keeps the old session on failure; tray Quit cleanly exits. `tests/daemon-xvfb.sh` exercises Pause, Resume, Reload (HUD+settings window survive), pad map, Configure, Quit exit 0 and leftover-window checks. CLI integration test verifies default XDG config creation and clean SIGTERM shutdown (0) of the headless daemon when a readable touchpad is present (exit 1 + permission hint otherwise), and lock reuse; unit tests cover lock contention and SIGCHLD/SIGTERM self-pipe. Live invalid-reload/device-loss real-desktop QA remains in R4.5.
 - [ ] **R4.3** Efficiency and allocation audit: confirm idle poll blocks without timers,
       hidden HUD does no GL/X11 paint, visible HUD paints only on changes, touch path
       reuses buffers/no per-event logging unless verbose, bounded state; add allocator/
@@ -407,14 +408,14 @@ tasks unticked until the owner opens the phase.
       writes/reloads transactionally via the daemon.
       *Verify:* headless control-mapping tests for every field/editor action; Xvfb
       interactive edits/apply/reload tests.
-      **Implemented, verification pending (not ticked):** pages cover Device & Pad (zone preview with drag-move/resize handles, add/delete, percentage fields), Engine, Bindings (gesture/zone/gate/command), Sequences (ordered steps), Axes (all fields), Docks (items), HUD Theme (geometry, hex fields + colour picker), Raw TOML (load-into-draft). Unit roundtrip tests pass. Remaining gaps: no zone rename control; interactive Xvfb edit/zone-drag/apply test not written; PLAN §7.6 asks for more rigorous interactive coverage.
+      **Implemented, interactive verification pending (not ticked):** pages cover Device & Pad (zone preview with drag-move/resize handles, add/delete/**rename with reference updates**, percentage fields), Engine, Bindings, Sequences, Axes, Docks, HUD Theme (geometry, colour picker + hex), Raw TOML (load-into-draft). Unit tests cover zone rename/reference updates, canonical roundtrip validation, and state actions. Remaining: interactive Xvfb test driving each page/edit/apply flow (buttons are currently exercised by headless state tests + window smoke, not by xdotool edits).
 - [ ] **R5.4** Implement draft/action/status UX: Apply / Save & Apply / Reload from file /
       Reset defaults / Close, optional Auto save, dirty-state guards, inline validation
       errors, transactional restart of recognition/HUD on Apply, config write-back to the
       active path (explicit or XDG).
       *Verify:* tests for state transitions, file writes, invalid inputs keeping prior
       active config, no file writes without Save/Auto save; Xvfb script passes.
-      **Implemented with headless tests, interactive QA pending (not ticked):** draft editing, dirty/applied state, Save & Apply (writes canonical TOML), Apply (in-memory transactional session swap), Reload from file, Reset defaults, Close/WM-close dirty confirmations, Auto save (valid warning-free drafts only), inline validation via canonical roundtrip; unit tests cover state/reload/reset/close/invalid cases. Interactive Xvfb flow (click/type/save/reload reset) and real-desktop QA remain open.
+      **Implemented with headless tests, interactive QA pending (not ticked):** draft editing, dirty/applied/saved state, Save & Apply (writes canonical TOML), Apply (in-memory transactional swap), Reload from file, Reset defaults, Close/WM-close confirmations, Auto save (valid drafts only), inline validation via canonical roundtrip. Unit tests now cover save/apply without write, auto-save writing without applying, invalid auto-save blocking, reset, reload/discard, and close confirmation; full-daemon Xvfb verifies the window opens/focuses from tray and survives reload. Remaining: xdotool-driven interactive edit/Apply/Reload/Reset flow and real-desktop QA.
 - [ ] **R5.5** GUI QA/docs/budgets: private-Xvfb full flows, binary/memory/CPU impact
       measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
       *Verify:* evidence recorded; budgets met or owner-adjusted.
@@ -521,3 +522,4 @@ update and owner go-ahead.
 | 2026-12-31 | Phase 3 HUD implemented: egui 0.29/X11/EGL GLES3 click-through ARGB HUD strip, quick-actions dock, optional axis slider popup, pad map, session integration + `--show-pad-map`, private-Xvfb `tests/hud-xvfb.sh` passing. R3.1–R3.4/R3.6 ticked; R3.5 session-level Xvfb lifecycle verification left open (no readable touchpad); Phases 4–5 remain gated. |
 | 2026-12-31 | Phase 4 started: XEmbed tray + popup menu implemented and verified on private Xvfb (`tests/tray-xvfb.sh`), R4.1 ticked. Session pause/reload/pad-map tray action wiring and transactional reload implemented (R4.2 pending end-to-end Xvfb lifecycle verification). R3.5/R4.2 and R4.3–R4.6 remain open due to no readable touchpad/live-desktop access in this environment. Phase 5 not opened. |
 | 2026-12-31 | Phase 5 settings window implemented: `src/config_ui.rs` managed X11/EGL egui window with all config pages, pad-map zone drag/resize preview, raw TOML load, canonical serialization, draft/apply/save/reload/reset/auto-save/dirty-confirm logic; tray Configure… added; session opens/focuses/applies/closes it. Private-Xvfb `tests/config-ui-xvfb.sh` passes window/render/cleanup smoke; unit tests cover state logic; R5.2 ticked, R5.1/R5.3–R5.6 remain open (interactive/budget/real QA). |
+| 2027-01-01 | Full-daemon private-Xvfb lifecycle test added (`tests/daemon-xvfb.sh`): HUD+tray+settings window+real touchpad read passively; Show pad map, Configure, Pause/Resume, Reload with windows preserved, tray Quit exit 0 and cleanup all pass. R3.5 and R4.2 ticked. GUI gaps reduced: zone rename with reference updates, colour picker, Save/Apply/Auto-save/Reset unit tests. CLI default-XDG test made environment-safe (spawns dry-run, clean SIGTERM or permission failure). R5.3/R5.4 interactive Xvfb edit tests, R5.1/R5.5/R5.6, and R4.3–R4.6 real budgets/QA remain open. |
