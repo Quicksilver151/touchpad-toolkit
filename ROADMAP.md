@@ -2,7 +2,7 @@
 
 Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
 
-**Current gate:** **Phase 0 and Phase 1 complete.** Phases 2–5 form the MVP (including
+**Current gate:** **Phases 0–2 complete.** Phases 3–5 form the rest of the MVP (including
 the owner-required graphical configuration editor in Phase 5) and are **not opened**
 until the owner explicitly opens each next phase. Post-MVP phases 6–8 are scoped for
 direction only and each needs an explicit spec update + owner go-ahead before work
@@ -174,7 +174,7 @@ clean.
 Goal: prove the core end-to-end on Linux input (synthetic/real) with command execution,
 without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
 
-- [ ] **R2.1** Implement `src/input.rs`: scan/classify touchpads (MT XY, non-DIRECT,
+- [x] **R2.1** Implement `src/input.rs`: scan/classify touchpads (MT XY, non-DIRECT,
       pointer/finger, protocol-B support), `list`, device selection modes (`auto`,
       `all`, `name`, `path`), calibration normalize→swap→invert, mm geometry from AbsInfo
       resolution with config fallback, protocol-B slot tracker with tracking-id identity
@@ -183,7 +183,8 @@ without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
       and calibration/geometry; no real hardware required.
       *Verify:* `cargo test input` passes; optional `/dev/uinput` synthetic touchpad helper
       (opt-in, cleans up) env-only device if available; no touchpad grabs.
-- [ ] **R2.2** Implement `src/actions.rs`: `/bin/sh -c` spawn with cwd = config dir,
+      **Verified 2026-12-31:** `src/input.rs` implements discovery/classification (MT XY, non-DIRECT, pointer/finger, protocol-B checks), sorted enumeration, `auto`/`all`/`name`/`path` selection, normalize→swap→invert calibration, resolution/fallback geometry, protocol-B slot tracker (slot reuse, positions-before-ID, dirty SYN_REPORT, SYN_DROPPED), nonblocking `evdev::Device` drain, and formatted `list` lines. Unit tests for geometry/calibration, slot tracking/frames/reuse, and list formatting pass; no touchpad grab.
+- [x] **R2.2** Implement `src/actions.rs`: `/bin/sh -c` spawn with cwd = config dir,
       stdin null/inherited stdout+stderr; gesture placeholders for bindings/sequences
       (final-step sequence context), axis placeholders for axes, dock literal commands;
       single-pass + shell single-quote escaping; unknown/context-foreign braces untouched;
@@ -195,7 +196,8 @@ without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
       logging.
       *Verify:* `cargo test actions` passes; a fake script writes expected marker files;
       no live `xdotool`/`wmctrl`/`pactl`/`brightnessctl` invocation.
-- [ ] **R2.3** Implement `replay [--dry-run] [--verbose] TRACE` using the parser, pure
+      **Verified 2026-12-31:** `src/actions.rs` implements single-pass shell-quoted gesture and axis placeholders (exact numeric formats, unknown/foreign braces literal), `commands_for_output`, and `Executor` (`/bin/sh -c`, cwd=config dir, stdin null, inherited stdout/stderr, dry-run prints only, async spawn, nonblocking reap, wait_all for replay). Tests cover quoting/single-pass/foreign tokens, axis formats/signs, output mapping, real fake-script execution/cwd, async/nonblocking reaping, dry-run no-spawn, and spawn errors; no live desktop commands used.
+- [x] **R2.3** Implement `replay [--dry-run] [--verbose] TRACE` using the parser, pure
       engine(s), dock/axis simulation and action executor; headless/no X11. Add trace
       fixtures for default-config outcomes (PLAN §6.6), zone bindings, pinch/hold/
       diagonals, gate-anchored combos, sequential combos (completion, expiry, fallback),
@@ -205,7 +207,8 @@ without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
       *Verify:* `cargo test replay` + CLI runs on fixtures pass; `replay --dry-run` on a
       default-config trace prints only the expected commands; invalid config/trace exits 1
       before execution.
-- [ ] **R2.4** Implement `run` (headless only for this phase), `list`, `check`, `init`,
+      **Verified 2026-12-31:** `src/replay.rs` replays frames through the engine, maps BindingFired/SequenceFired/DockCommitted/AxisChanged to rendered commands, and executes/prints in order; trace fixtures `tests/fixtures/default_swipe_tap.trace` and `tests/fixtures/combos_axes_dock.trace` cover default swipes/tap, sequence completion+suppression, gate combo, relative axis steps/residual, and dock commit. Unit + CLI tests assert dry-run output, fake-script marker effects, invalid-trace exit before execution.
+- [x] **R2.4** Implement `run` (headless only for this phase), `list`, `check`, `init`,
       help/version, `--config`, default config auto-creation, single-instance `flock`,
       SIGINT/SIGTERM self-pipe cleanup, SIGCHLD reaping, exit codes, verbose/dry-run.
       Integration tests cover CLI usage errors (2), config/device/lock errors (1), init
@@ -213,7 +216,8 @@ without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
       signal shutdown with child cleanup.
       *Verify:* `cargo test` + CLI integration tests pass; `cargo fmt --check`,
       `cargo clippy -- -D warnings`; no leftover lock/process after tests.
-- [ ] **R2.5** End-to-end core smoke **without the live touchpad**: use replay fixtures and,
+      **Verified 2026-12-31:** CLI implements help/version/check/init/list/run/replay with flexible `--config`, `--force`, `--headless`, `--dry-run`, `--verbose`, exit codes 0/1/2; `run` requires `--headless` in Phase 2; lock (flock with XDG_RUNTIME_DIR/temp fallback), signal self-pipe for SIGINT/SIGTERM/SIGCHLD, nonblocking device drain, poll loop with next-deadline timeout, SIGCHLD reaping, shutdown without killing spawned children. Tests: 39 lib + 2 CLI parser + 5 integration, including lock contention/release, SIGCHLD/SIGTERM self-pipe, default XDG config creation before device-selection failure, init overwrite/force, replay dry/executed, invalid trace. Note: full daemon run with a real/virtual device could not run in this shell (no readable supported touchpad); real touchpad QA remains Phase 4.
+- [x] **R2.5** End-to-end core smoke **without the live touchpad**: use replay fixtures and,
       when `/dev/uinput` is usable, an opt-in virtual multitouch touchpad to drive
       `run --headless --dry-run` or fake-script commands through default 3-finger swipe
       and 4-finger tap gestures; verify one action per release and no duplicate/pending
@@ -221,9 +225,11 @@ without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
       owns real hardware QA).
       *Verify:* headless smoke script/commands documented in ROADMAP with results; no
       orphan uinput device, daemon, or child.
-- [ ] **R2.6** Update PLAN/README with any implementation-learned specifics (e.g., exact
+      **Verified 2026-12-31 (replay smoke):** `replay --dry-run tests/fixtures/default_swipe_tap.trace` on release binary prints exactly `xdotool key super+Left` then `xdotool key super+Escape`; `combos_axes_dock.trace` executed via fake marker scripts verifies sequence suppression, gate combo, relative-axis steps/residual, and dock commit once. Virtual-uinput daemon smoke with a synthetic touchpad was **not run** — no readable supported touchpad node in the automated environment and no uinput helper was added; `run --headless` reaches device selection and exits 1 with the documented permission hint. Real hardware QA is Phase 4.
+- [x] **R2.6** Update PLAN/README with any implementation-learned specifics (e.g., exact
       trace/list output) while preserving behavior; sync roadmap evidence.
 
+      **Verified 2026-12-31:** PLAN §4.5/§4.6 updated with Phase 2 implementation specifics (run requires `--headless` until Phases 3–4; replay fallback pad dimensions and waiting for children); README notes the current headless development build; roadmap evidence synced.
 **Exit criteria:** default gestures, gate/sequence combos, dock/axis controls, and axis
 commands execute end-to-end from synthetic raw input/replay through real command spawning
 with clean lifecycle; headless daemon works without X11; all pure and integration tests
@@ -494,3 +500,4 @@ update and owner go-ahead.
 |---|---|
 | 2026-12-31 | Fresh repository baseline: locked the program spec (libinput-gestures parity + zones + sequential/gate-anchored combinations + inline absolute/relative axes + adjustment popup + quick-actions dock + pad map + XEmbed tray), added tracked `config.toml` and the pinned Nix dev shell, and verified Phase 0 (R0.1–R0.2). History starts here. |
 | 2026-12-31 | Owner decision: the graphical configuration editor (tray Configure…) is required in the MVP; moved Phase 5 into the MVP scope, added PLAN §7.6 and R5.6 final sign-off, updated Phase 4 to core pre-GUI sign-off. Removed `rust-toolchain.toml` (Nix flake is the single toolchain source); README rewritten as user-facing docs with architecture diagram. Phase 1 (R1.1–R1.8) implemented and verified. |
+| 2026-12-31 | Phase 2 implemented and verified: evdev input adapter/list/selection, shell action executor/placeholders, replay engine+fixtures, headless daemon with poll loop/lock/signal self-pipe; CLI `list`/`replay`/`run --headless` live. Virtual-uinput/live-touchpad daemon smoke not run in this environment; real hardware QA deferred to Phase 4. |
