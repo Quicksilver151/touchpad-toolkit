@@ -1281,7 +1281,11 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   override-redirect popup menu, matching the owner's polybar setup. No D-Bus,
   StatusNotifier, GTK, or extra polling thread. A deterministic 32×32 RGBA touchpad
   glyph is the icon; menu text is drawn with Spleen 8×16 ASCII glyphs adapted from
-  fountain-of-colors (BSD-2-Clause notice retained).
+  fountain-of-colors (BSD-2-Clause notice retained). While the menu is visible it is
+  explicitly stacked above all normal windows on open, and the tray connection selects
+  root `SUBSTRUCTURE_NOTIFY | STRUCTURE_NOTIFY` so `MapNotify`/`ConfigureNotify`/
+  `CirculateNotify` for other windows re-raise the menu above newly opened or restacked
+  windows (ignoring its own configure events to avoid feedback loops).
 - Left or right click opens the menu:
   - **Configure…** (Phase 5, MVP): opens the settings window, or focuses/raises it if
     already open (§7.6)
@@ -1546,7 +1550,8 @@ implementation and needs owner go-ahead.
   pad-map drag geometry + normalized release position, window unmapped when hidden, no
   redraw while idle, and cleanup on SIGTERM/Quit/reload/pause. A fake XEmbed tray helper
   (compiled C in a temp dir, as in fountain-of-colors) verifies dock/reparent/menu
-  actions: Pause/Resume, Reload config (valid and invalid), Show/Hide pad map, Quit.
+  actions: Pause/Resume, Reload config (valid and invalid), Show/Hide pad map, Quit,
+  and that opening a new window above an open menu re-raises the menu above it.
 - **Real-desktop QA (owner permission required):** run on the owner's Qtile/picom/polybar
   X11 session. Verify tray icon/menu in polybar, real-touchpad 3-finger focus swipes and
   4-finger tap (with harmless QA commands), quick-actions dock triggered by the top-edge
