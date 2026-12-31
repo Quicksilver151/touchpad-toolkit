@@ -33,17 +33,21 @@ built around **absolute position detection**.
     or scripts you configure
   - Optional small popup while adjusting, showing label, fill bar, and percentage
 - **Graphical configuration editor (MVP)**
-  - Tray **Configure…** opens or focuses a settings window for editing the same TOML
-    configuration: device selection/calibration, thresholds, visual zone editor, bindings,
-    sequential combinations, gate anchors, axes, dock items, and HUD theme
+  - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
+    lavender accent, sidebar navigation, card sections, and a sticky status/action footer,
+    for editing the same TOML configuration: device selection/calibration, thresholds,
+    visual zone editor, bindings, sequential combinations, gate anchors, axes, dock items,
+    and HUD theme (including a draggable pad-map placement preview)
   - Apply/Save & Apply, Reload from file, Reset defaults, close, inline validation, and
     dirty-state protection — no hidden second config
 - **On-screen overlays**
   - Quick-actions dock at the top of the screen, driven by touchpad position and
     committed when you lift your fingers
   - Optional adjustment popups for axes (brightness, volume, seek, …)
-  - Live pad map for seeing zones and contacts, toggled from the tray
-  - Click-through overlays above other windows; no focus stealing
+  - Live pad map for seeing zones and contacts, toggled from the tray; drag the card
+    anywhere on the primary monitor and its `[hud]` position is saved on release
+  - Click-through top-centre overlays above other windows; no focus stealing (the pad-map
+    card is the only pointer-draggable overlay)
 - **Systray**
   - XEmbed tray icon with **Configure…** (opens or focuses the graphical configuration
     editor), Pause/Resume gestures, Reload config, Show/Hide pad map, and Quit
@@ -213,13 +217,15 @@ item_height = 44.0
 item_gap = 8.0
 padding = 10.0
 margin_top = 16.0
+pad_map_x = 1.0          # pad-map card position 0..1 within 20 px inset (1,0 = top-right)
+pad_map_y = 0.0
 corner_radius = 12.0
 font_size = 15.0
-background = "#1e1e2e"
+background = "#1e1e2e"   # Catppuccin Mocha palette with lavender accent
 surface = "#313244"
 border = "#45475a"
 text = "#cdd6f4"
-accent = "#89b4fa"
+accent = "#b4befe"
 accent_text = "#1e1e2e"
 
 [[bindings]]

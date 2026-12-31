@@ -21,8 +21,10 @@ behavior and design decisions; task ordering and verification evidence live in
 - **Normal operation is passive**: the toolkit reads raw evdev multitouch alongside
   libinput/X11 and never grabs the touchpad by default. Some post-MVP features may need
   exclusive capture; see §9.
-- **Overlays are driven by the touchpad**, not selected with the cursor. HUD windows are
-  click-through and do not take focus; spawning mouse-clickable items is a later feature.
+- **Overlays are driven by the touchpad**, not selected with the cursor. Top-centre HUD
+  windows are click-through and do not take focus; the pad-map card is the sole HUD
+  exception (its card area accepts pointer drags so the owner can move it anywhere).
+  Spawning other mouse-clickable overlay items is a later feature.
 - **Maximum customizability through declarative config plus shell commands.** Users run
   shell commands, shell scripts, or desktop tools (`xdotool`, `wmctrl`, …). No embedded
   scripting language or plugin runtime will be built.
@@ -634,6 +636,7 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | collection bounds | at most 64 zones, 256 bindings, 32 sequences, 16 axes, 16 docks; each dock has `1..=12` items; each sequence has `2..=6` steps |
 | zone names | `[A-Za-z0-9_-]+`; each zone is a table with exactly `rect = [x, y, w, h]` in percent; all finite, `0 ≤ x,y ≤ 100`, `w > 0`, `h > 0`, `x + w ≤ 100`, `y + h ≤ 100` |
 | `hud` geometry | finite: `item_width 48..=400`, `item_height 24..=120`, `item_gap 0..=64`, `padding 0..=64`, `margin_top 0..=400`, `corner_radius 0..=64`, `font_size 9..=48` |
+| `hud` pad-map placement | finite: `pad_map_x 0..=1`, `pad_map_y 0..=1` normalized within the primary monitor's 20px-inset travel area (default `1.0`, `0.0` = top-right) |
 | `hud` colours | strict `#rrggbb` (case-insensitive hex digits), stored normalized lowercase |
 | binding `name` | optional; if present non-empty, `≤ 80` chars, unique among bindings; auto-labelled `binding-N` when omitted |
 | binding `gesture` | valid grammar (§6.1); required |
@@ -1163,23 +1166,32 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 ### 7.1 Overlay windows and rendering
 
-- The HUD uses **two small click-through, always-on-top, override-redirect ARGB
-  windows** on the primary RandR monitor — never a full-screen or full-width transparent
-  strip (compositor blur/shadows apply to the whole window rectangle, so tight windows are
-  required):
+- The HUD uses **two small always-on-top, override-redirect ARGB windows** on the
+  primary RandR monitor — never a full-screen or full-width transparent strip (compositor
+  blur/shadows apply to the whole window rectangle, so tight windows are required):
   - the **popup window** (`touchpad-toolkit-hud`) is exactly the size of the visible
     top-centre widget: dock = `dock_width × item_height` (default 432×44 for three items),
     axis slider = `min(3*item_width+2*item_gap, monitor_width-2*margin_top) × item_height`
-    (default 412×44); centred horizontally with its top at `monitor_y + margin_top`;
+    (default 412×44); centred horizontally with its top at `monitor_y + margin_top`. Its
+    XShape input region is **empty** (fully click-through) so gesture overlays never
+    intercept pointer input.
   - the **pad-map window** (same title/class) is exactly the pad-map card size (default
-    256×210 for a 100×70 mm pad) at top-right: `monitor_x + monitor_width - 20 - card_w`,
-    `monitor_y + 20`.
+    256×210 for a 100×70 mm pad), placed using the normalized `[hud] pad_map_x` /
+    `pad_map_y` fields inside the 20px-inset travel area of the primary monitor
+    (`x = 20 + pad_map_x * max(0, monitor_w - card_w - 40)`, same for y; defaults `1.0`,
+    `0.0` = top-right at `(monitor_x + monitor_w - 20 - card_w, monitor_y + 20)`). Its
+    XShape input region is the card rectangle only so it **can be dragged with the mouse
+    anywhere inside the monitor's 20px margin**: press-move-release moves the card live
+    (clamped to the travel area), and dragging ends by updating the active config's
+    `pad_map_x`/`pad_map_y` and atomically writing canonical TOML to the active config
+    path (write errors are logged; runtime position is retained). The settings HUD Theme
+    page also exposes the same placement via a draggable monitor preview and percent
+    fields, so Save/Apply persists it through the normal editor path.
   Each window is created 1×1 while hidden, configured to its tight geometry only while
-  visible, and unmapped when inactive. Both have an **empty XShape input region** so all
-  pointer input passes through, no focus, no taskbar/pager entry, sticky across Qtile
-  groups/desktops, and are stacked above normal/fullscreen windows (re-raised on root
-  MapNotify/ConfigureNotify while visible; real Qtile/picom stacking and shadow behavior
-  verified in Phase 4 QA).
+  visible, and unmapped when inactive. Neither takes keyboard focus, shows in
+  taskbar/pager, loses stickiness across Qtile groups/desktops, or falls below normal/
+  fullscreen windows (re-raised on root MapNotify/ConfigureNotify while visible; real
+  Qtile/picom stacking and shadow behavior verified in Phase 4 QA).
 - Rendering uses direct `egui` 0.29.1 tessellation/font-atlas painting into an EGL/GLES3
   context on the ARGB window, with premultiplied alpha (`ONE, ONE_MINUS_SRC_ALPHA`),
   matching fountain-of-colors' thin painter approach. No FBO passes, MSAA, readbacks,
@@ -1241,16 +1253,18 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 ### 7.4 Pad map debug overlay
 
-- Toggled by the tray menu (Show pad map / Hide pad map); off by default and not
-  configured in TOML. Session state survives config reload; reset when the daemon exits.
-  In `--headless` mode there is no pad map.
-- Drawn as a small click-through ARGB window near the top-right of the primary monitor
-  (20 px margin), with the pad rectangle at the configured aspect ratio (`width_mm :
-  height_mm`, width capped at 240 px) using `background`/`border`. Every configured zone
-  is outlined/filled in `accent` with a label (clipped or omitted when too small); live
-  active contacts of the first selected device are drawn as dots in `text`/`accent_text`;
-  a header line shows the device label and "Paused" when paused. The pad map updates on
-  every touch frame; when no contacts are down it still shows the static zone map.
+- Toggled by the tray menu (Show pad map / Hide pad map); off by default. Visibility is
+  session state and survives config reload; reset when the daemon exits. In `--headless`
+  mode there is no pad map.
+- Drawn as a small ARGB card at the configured normalized position (§7.1) with the pad
+  rectangle at the configured aspect ratio (`width_mm : height_mm`, width capped at
+  240 px) using `background`/`border`. Every configured zone is outlined/filled in
+  `accent` with a label (clipped or omitted when too small); live active contacts of the
+  first selected device are drawn as dots in `text`/`accent_text`; a header line shows
+  the device label and "Paused" when paused. The pad map updates on every touch frame;
+  when no contacts are down it still shows the static zone map. Dragging the card with
+  the mouse moves it live within the monitor's 20px margin and persists the resulting
+  normalized `pad_map_x`/`pad_map_y` to the config file on release (§7.1).
 - The pad map remains usable while gestures are paused (it continues to receive raw
   contact frames) but all top-centre popups (docks and axis overlays) are hidden/cancelled
   on pause. If HUD is unavailable, the tray item logs an error rather than crashing.
@@ -1295,16 +1309,39 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   its window/EGL surface/GL buffers while the daemon, HUD, and tray keep running;
   Configure… recreates it. One instance; no extra process/thread. Quit/SIGTERM closes it
   cleanly.
-- **Design:** two-pane preferences layout using direct `egui` 0.29.1 default widgets and
-  the existing `[hud]` Catppuccin-like colours (base/mantle/surface/border/text/muted/
-  accent); left sidebar navigation, right scrollable pane, sticky footer with status
-  (`No unsaved changes` / `Unsaved changes` / `Saved, not applied`), validation message,
-  and buttons in priority order **Save & Apply**, **Apply**, **Close**, **Reload from
-  file**, **Reset defaults**, and an **Auto save** toggle (off by default, session-local).
-  Dirty Reset/Reload/Close (button or WM close) use inline discard confirmation; text
-  entry supports backspace/delete/select-all/arrows/Home/End/Tab/Escape. Exact visual
-  polish is finalized in Phase 5, with fountain-of-colors `PLAN.md` §6.5 as the UX
-  reference.
+- **Visual design (fountain-of-colors §6.5 inspiration, required quality bar):** apply a
+  custom Catppuccin-Mocha-like `egui::Style`/`Visuals` (not default egui dark) built from
+  tokens: base `#1e1e2e`, mantle `#181825`, card `#24273a`, surface0 `#313244`,
+  surface1 `#45475a`, overlay `#6c7086`, text `#cdd6f4`, subtext `#a6adc8`, accent /
+  lavender `#b4befe` (primary accent; hover tint `#c6cff5`), green `#a6e3a1`, yellow
+  `#f9e2af`, red `#f38ba8`, crust `#11111b`. Body ~13.5px, headings 21–22px, helper/section labels 11.5–12px,
+  monospace only for commands/TOML/hex; interactive controls ~28–30px high with 6–8px
+  rounding and visible hover/active/disabled/focus states.
+  - **Sidebar (~184px, mantle background):** brand `Touchpad` / `Toolkit` (accent second
+    line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active rounded
+    surface0 pill + 3px accent left bar, muted text, hover highlight. Top group: Device &
+    Pad, Engine, Bindings, Sequences, Axes, Docks, HUD Theme. **Raw TOML** is pinned at the
+    bottom with a quiet config-file caption (full path on hover).
+  - **Content pane (base background, 22×18px margins):** active page only, in a per-page
+    scroll area; page title + short muted description + divider, then rounded cards
+    (`#24273a`, 1px surface1 border, 10px radius, 14px padding) with uppercase muted
+    section headings. Collection pages (Bindings/Sequences/Axes/Docks) use one card per
+    item with a strong title, subtle row delete action, and the page's add button in the
+    header toolbar; Engine/Theme group related settings into cards; Device & Pad shows the
+    styled pad-map preview beside a zone list; Raw TOML wraps its monospace editor in a
+    card with a visible Load button.
+  - **Sticky full-width footer (mantle background, top border, ~84px):** spans below both
+    sidebar and content. Left: colored status dot + pill (`No unsaved changes` green /
+    `Saved, not applied` yellow / `Unsaved changes` yellow) and semantic status message
+    with text+color. Right: custom-painted buttons in priority order **Save & Apply**
+    (primary accent, lavender border/hover), **Apply** (secondary), **Close** (ghost),
+    **Reload from file**, **Reset defaults** (subtle), and a custom **Auto save** toggle
+    switch (off by default, session-local). Dirty Reset/Reload/Close (button or WM close)
+    replace the action row with an inline confirmation (`Keep editing` / destructive
+    confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
+  - Text entry supports backspace/delete/select-all/arrows/Home/End/Tab/Escape. The QA
+    widget trace (`TOUCHPAD_TOOLKIT_UI_TRACE=1`) names used by tests remain stable across
+    visual restyling.
 - **Pages and controls (must cover every TOML setting):**
   - **Device & Pad** — `device.mode` (`auto`/`all`/`name`/`path`) with name/path fields,
     `swap_xy`/`invert_*`, fallback `width_mm`/`height_mm` (read-only detected values when
@@ -1321,8 +1358,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     absolute/relative, step_pct, invert, label, overlay toggle, command.
   - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
     label/command rows (1–12).
-  - **HUD Theme** — all `[hud]` geometry fields plus colour swatches/pickers and live
-    hex validation for every colour.
+  - **HUD Theme** — all `[hud]` geometry fields, a draggable monitor preview plus percent
+    fields for `pad_map_x`/`pad_map_y`, colour swatches/pickers, and live hex validation
+    for every colour; defaults use Catppuccin Mocha with lavender accent `#b4befe`.
   - **Advanced / Raw TOML** — read-only view of the effective canonical TOML and an
     editable raw view for power users; switching back re-validates and surfaces errors.
 - **Shared validation:** the window calls the same `config.rs` parser/validator as
@@ -1472,8 +1510,9 @@ implementation and needs owner go-ahead.
   execution in dry-run. Child spawn/reap tests prove no zombies and no event-loop
   blocking.
 - **HUD/headless egui tests:** headless `egui::Context` runs validate dock/axis-popup/
-  pad-map layout, selection highlight, slider fill/label/percentage, label clipping,
-  overflow fit, theme changes, and paint only when model changes.
+  pad-map layout and normalized placement math, selection highlight, slider fill/label/
+  percentage, label clipping, overflow fit, theme changes, pad-map drag clamping/
+  normalization, and paint only when model changes.
 - **Config-window tests (Phase 5, MVP):** headless `egui::Context` tests drive every
   control/page mapping (device/zone editor/bindings/sequences/axes/docks/HUD/raw TOML),
   draft/validation/Apply/Save & Apply/Reload/Reset/Close/Auto-save state transitions, and
@@ -1482,7 +1521,9 @@ implementation and needs owner go-ahead.
   session restart, resource/FD/window cleanup on close and Quit/SIGTERM, and closed-UI
   zero idle CPU; the Xvfb smoke test also asserts the full `WM_NORMAL_HINTS` property
   (18 CARD32, PMinSize flag, min 680×520) and `_NET_WM_PID` so malformed hints cannot
-  regress real-WM window management. Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
+  regress real-WM window management; style tests assert the Catppuccin Mocha + lavender
+  palette, and the pad-map placement preview/percent fields edit `pad_map_x`/`pad_map_y`.
+  Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks
   into the settings window (using the opt-in `TOUCHPAD_TOOLKIT_UI_TRACE=1` rect log and
   stable widget rects): open from tray Configure…, navigate Bindings, add a binding,
   Save & Apply (file write + session apply), add a dirty binding, Reload → confirm
@@ -1492,10 +1533,11 @@ implementation and needs owner go-ahead.
 - **Private-Xvfb scripts (never the live display):** explicit
   `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` opt-in. Verify managed/
   override window properties (ARGB depth, override-redirect, skip-taskbar/pager, above/
-  sticky hints, top-center/top-right geometry on 1920×1080), empty XShape input region,
-  rendered pixels for dock states, axis slider popup states (label/percent/fill movement),
-  and pad map, window unmapped when hidden, no redraw while idle, and cleanup on
-  SIGTERM/Quit/reload/pause. A fake XEmbed tray helper
+  sticky hints, top-center/top-right geometry on 1920×1080), empty XShape input region
+  for popups and full-card input shape for the draggable pad map, rendered pixels for dock
+  states, axis slider popup states (label/percent/fill movement), and pad map, xdotool
+  pad-map drag geometry + normalized release position, window unmapped when hidden, no
+  redraw while idle, and cleanup on SIGTERM/Quit/reload/pause. A fake XEmbed tray helper
   (compiled C in a temp dir, as in fountain-of-colors) verifies dock/reparent/menu
   actions: Pause/Resume, Reload config (valid and invalid), Show/Hide pad map, Quit.
 - **Real-desktop QA (owner permission required):** run on the owner's Qtile/picom/polybar
@@ -1582,8 +1624,8 @@ ready; overlay latency from engine event to mapped/HUD update.
 ### 10.4 Known MVP limitations (documented in README)
 
 No exclusive capture or pointer/window dragging, no layers/radial menus/numpad, no
-Wayland, no clicks on HUD widgets (the settings window is mouse/keyboard-operated; HUD
-overlays remain click-through), primary monitor only, protocol-B touchpads only, tracks
+Wayland, no clicks on HUD widgets except dragging the pad-map card (the settings window
+is mouse/keyboard-operated; top-centre popups remain click-through), primary monitor only, protocol-B touchpads only, tracks
 only first device on pad map with `mode="all"`, labels depend on egui default fonts
 (non-Latin glyph coverage may be limited), overlay transparency requires a compositor,
 device loss is fatal (restart to recover), and command output is not captured. Normal gestures,
