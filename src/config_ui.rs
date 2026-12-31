@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use egui::{
-    Align2, Color32, Context, Event as EguiEvent, FullOutput, Key, Modifiers, MouseWheelUnit,
-    PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId,
+    Align2, Color32, Context, Event as EguiEvent, FontFamily, FontId, FullOutput, Key, Layout,
+    Margin, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Response, RichText,
+    Sense, Stroke, TextStyle, Ui, Vec2, ViewportId,
 };
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
@@ -32,6 +33,24 @@ const DEFAULT_W: u16 = 820;
 const DEFAULT_H: u16 = 640;
 const MIN_W: i32 = 680;
 const MIN_H: i32 = 520;
+const SIDEBAR_W: f32 = 184.0;
+const FOOTER_H: f32 = 84.0;
+
+// Catppuccin Mocha palette with lavender accent (matches HUD/tray defaults).
+const COL_BASE: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x2e);
+const COL_MANTLE: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
+const COL_CARD: Color32 = Color32::from_rgb(0x24, 0x27, 0x3a);
+const COL_SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
+const COL_SURFACE1: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
+const COL_OVERLAY: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
+const COL_TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
+const COL_SUBTEXT: Color32 = Color32::from_rgb(0xa6, 0xad, 0xc8);
+const COL_ACCENT: Color32 = Color32::from_rgb(0xb4, 0xbe, 0xfe);
+const COL_ACCENT_HOVER: Color32 = Color32::from_rgb(0xc6, 0xcf, 0xf5);
+const COL_GREEN: Color32 = Color32::from_rgb(0xa6, 0xe3, 0xa1);
+const COL_YELLOW: Color32 = Color32::from_rgb(0xf9, 0xe2, 0xaf);
+const COL_RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
+const COL_CRUST: Color32 = Color32::from_rgb(0x11, 0x11, 0x1b);
 
 #[derive(Debug, Clone)]
 pub enum UiAction {
@@ -51,11 +70,86 @@ enum Page {
     Raw,
 }
 
+impl Page {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Device => "Device & Pad",
+            Self::Engine => "Engine",
+            Self::Bindings => "Bindings",
+            Self::Sequences => "Sequences",
+            Self::Axes => "Axes",
+            Self::Docks => "Docks",
+            Self::Theme => "HUD Theme",
+            Self::Raw => "Raw TOML",
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Device => "device",
+            Self::Engine => "engine",
+            Self::Bindings => "bindings",
+            Self::Sequences => "sequences",
+            Self::Axes => "axes",
+            Self::Docks => "docks",
+            Self::Theme => "theme",
+            Self::Raw => "raw",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Device => {
+                "Select the touchpad, calibrate its coordinates, and shape touch zones on a live pad map."
+            }
+            Self::Engine => {
+                "Recognition thresholds and timing. Distances are millimetres, angles degrees, times milliseconds."
+            }
+            Self::Bindings => {
+                "One completed gesture runs one shell command. Exact finger counts beat wildcards; zones beat unconstrained triggers."
+            }
+            Self::Sequences => {
+                "Chain two to six gestures in order within a time window; the final step's command runs once."
+            }
+            Self::Axes => {
+                "Continuous zone controls that dispatch shell commands with value placeholders."
+            }
+            Self::Docks => {
+                "Pad-driven quick-actions dock: pad position selects an item; lifting all fingers commits it."
+            }
+            Self::Theme => {
+                "HUD geometry, pad-map placement, and Catppuccin Mocha colours with lavender accent."
+            }
+            Self::Raw => {
+                "Edit canonical TOML directly, then load it into the draft. Apply/Save validates with the normal parser."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     Reload,
     Reset,
     Close,
+}
+
+impl Confirm {
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Reload => "Reload from file and discard draft changes?",
+            Self::Reset => "Replace the draft with defaults?",
+            Self::Close => "Close without applying unsaved changes?",
+        }
+    }
+
+    fn confirm_label(self) -> &'static str {
+        match self {
+            Self::Reload => "Discard & reload",
+            Self::Reset => "Reset defaults",
+            Self::Close => "Discard & close",
+        }
+    }
 }
 
 struct UiState {
@@ -199,6 +293,89 @@ impl ParseDummy for &str {
     fn parse_dummy(self) -> Result<Config, String> {
         Config::parse(self).map_err(|e| e.to_string())
     }
+}
+
+fn ui_style() -> egui::Style {
+    let mut style = egui::Style::default();
+    let mut visuals = egui::Visuals::dark();
+    visuals.dark_mode = true;
+    visuals.override_text_color = None;
+    visuals.window_fill = COL_BASE;
+    visuals.window_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
+    visuals.window_rounding = 8.0.into();
+    visuals.menu_rounding = 8.0.into();
+    visuals.panel_fill = COL_BASE;
+    visuals.extreme_bg_color = COL_CRUST;
+    visuals.faint_bg_color = COL_CARD;
+    visuals.code_bg_color = COL_CRUST;
+    visuals.hyperlink_color = COL_ACCENT;
+    visuals.warn_fg_color = COL_YELLOW;
+    visuals.error_fg_color = COL_RED;
+    visuals.selection.bg_fill = COL_ACCENT;
+    visuals.selection.stroke = Stroke::new(1.0_f32, COL_CRUST);
+    visuals.widgets.noninteractive.bg_fill = COL_BASE;
+    visuals.widgets.noninteractive.weak_bg_fill = COL_BASE;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
+    visuals.widgets.noninteractive.rounding = 6.0.into();
+    visuals.widgets.inactive.bg_fill = COL_SURFACE0;
+    visuals.widgets.inactive.weak_bg_fill = COL_SURFACE0;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
+    visuals.widgets.inactive.rounding = 6.0.into();
+    visuals.widgets.hovered.bg_fill = COL_SURFACE1;
+    visuals.widgets.hovered.weak_bg_fill = COL_SURFACE1;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
+    visuals.widgets.hovered.rounding = 6.0.into();
+    visuals.widgets.active.bg_fill = COL_ACCENT;
+    visuals.widgets.active.weak_bg_fill = COL_ACCENT;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT_HOVER);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, COL_CRUST);
+    visuals.widgets.active.rounding = 6.0.into();
+    visuals.widgets.open.bg_fill = COL_SURFACE1;
+    visuals.widgets.open.weak_bg_fill = COL_SURFACE1;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
+    visuals.widgets.open.rounding = 6.0.into();
+    style.visuals = visuals;
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(10.0, 4.0);
+    style.spacing.interact_size = Vec2::new(40.0, 28.0);
+    style.spacing.icon_width = 16.0;
+    style.spacing.icon_width_inner = 10.0;
+    style.spacing.icon_spacing = 8.0;
+    style.spacing.slider_width = 132.0;
+    style.spacing.slider_rail_height = 6.0;
+    style.spacing.combo_width = 120.0;
+    style.spacing.text_edit_width = 210.0;
+    style.spacing.window_margin = Margin::same(16.0);
+    style.spacing.menu_margin = Margin::same(8.0);
+    style.animation_time = 0.12;
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(21.0, FontFamily::Proportional),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(13.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(11.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(13.0, FontFamily::Monospace),
+    );
+    style
+}
+
+fn apply_ui_theme(ctx: &Context) {
+    ctx.set_style(ui_style());
 }
 
 // ---------------------------------------------------------------------------
@@ -591,7 +768,7 @@ impl ConfigUi {
         };
         let painter = unsafe { EguiPainter::new(&gl)? };
         let egui_ctx = Context::default();
-        egui_ctx.set_visuals(egui::Visuals::dark());
+        apply_ui_theme(&egui_ctx);
         let keymap = Keymap::load(&window.conn);
         let state = UiState::new(config_path, active_config);
         Ok(Self {
@@ -864,6 +1041,279 @@ impl Drop for ConfigUi {
 // Editor UI
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    DangerGhost,
+}
+
+fn field_label(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(COL_SUBTEXT));
+}
+
+fn panel_heading(ui: &mut Ui, title: &str, description: &str) {
+    ui.label(RichText::new(title).size(22.0).color(COL_TEXT));
+    ui.add_space(4.0);
+    ui.label(RichText::new(description).size(12.5).color(COL_SUBTEXT));
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(12.0);
+}
+
+fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let outer = ui.available_width();
+    egui::Frame::none()
+        .fill(COL_CARD)
+        .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
+        .rounding(10.0)
+        .inner_margin(Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_min_width((outer - 28.0).max(120.0));
+            add(ui);
+        });
+    ui.add_space(10.0);
+}
+
+fn section_heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.5).color(COL_SUBTEXT));
+    ui.add_space(6.0);
+}
+
+fn setting_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(190.0, 28.0),
+            Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(RichText::new(label).size(13.0).color(COL_TEXT));
+            },
+        );
+        add(ui);
+    });
+    ui.add_space(4.0);
+}
+
+fn command_row(ui: &mut Ui, command: &mut String) {
+    ui.horizontal(|ui| {
+        field_label(ui, "Command");
+        let width = (ui.available_width() - 4.0).max(120.0);
+        ui.add(
+            egui::TextEdit::singleline(command)
+                .code_editor()
+                .desired_width(width),
+        );
+    });
+}
+
+fn action_button(
+    ui: &mut Ui,
+    name: Option<&str>,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) -> Response {
+    paint_button(ui, name, label, kind, enabled, 30.0)
+}
+
+fn compact_button(
+    ui: &mut Ui,
+    name: Option<&str>,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) -> Response {
+    paint_button(ui, name, label, kind, enabled, 26.0)
+}
+
+fn paint_button(
+    ui: &mut Ui,
+    name: Option<&str>,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+    height: f32,
+) -> Response {
+    let font = FontId::new(13.5, FontFamily::Proportional);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), COL_TEXT);
+    let compact = height <= 27.0;
+    let pad_x = if compact { 10.0 } else { 12.0 };
+    let min_w = if compact { 44.0 } else { 56.0 };
+    let size = Vec2::new((galley.size().x + 2.0 * pad_x).max(min_w), height);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let (fill, stroke, text) = if !enabled {
+            (
+                COL_SURFACE0,
+                Stroke::new(1.0_f32, COL_SURFACE1),
+                COL_OVERLAY,
+            )
+        } else {
+            match kind {
+                ButtonKind::Primary => {
+                    let fill = if pressed {
+                        Color32::from_rgb(0x9d, 0xa8, 0xe8)
+                    } else if hovered {
+                        COL_ACCENT_HOVER
+                    } else {
+                        COL_ACCENT
+                    };
+                    (fill, Stroke::new(1.0_f32, COL_ACCENT_HOVER), COL_CRUST)
+                }
+                ButtonKind::Secondary => (
+                    if hovered { COL_SURFACE1 } else { COL_SURFACE0 },
+                    Stroke::new(1.0_f32, if hovered { COL_ACCENT } else { COL_SURFACE1 }),
+                    COL_TEXT,
+                ),
+                ButtonKind::Ghost => (
+                    if hovered || pressed {
+                        COL_SURFACE0
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    Stroke::NONE,
+                    if hovered { COL_TEXT } else { COL_SUBTEXT },
+                ),
+                ButtonKind::Danger => (
+                    if pressed {
+                        Color32::from_rgb(0xe6, 0x7a, 0x98)
+                    } else if hovered {
+                        Color32::from_rgb(0xff, 0xa0, 0xba)
+                    } else {
+                        COL_RED
+                    },
+                    Stroke::new(1.0_f32, COL_RED),
+                    COL_CRUST,
+                ),
+                ButtonKind::DangerGhost => (
+                    if hovered || pressed {
+                        Color32::from_rgba_unmultiplied(0xf3, 0x8b, 0xa8, 36)
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    if hovered {
+                        Stroke::new(1.0_f32, COL_RED)
+                    } else {
+                        Stroke::NONE
+                    },
+                    if hovered { COL_TEXT } else { COL_RED },
+                ),
+            }
+        };
+        let painter = ui.painter();
+        if fill != Color32::TRANSPARENT {
+            painter.rect_filled(rect, 8.0, fill);
+        }
+        if stroke != Stroke::NONE {
+            painter.rect_stroke(rect, 8.0, stroke);
+        }
+        if response.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), 10.0, Stroke::new(1.5_f32, COL_ACCENT));
+        }
+        painter.text(rect.center(), Align2::CENTER_CENTER, label, font, text);
+    }
+    if let Some(n) = name {
+        trace(n, rect);
+    }
+    response
+}
+
+fn toggle_switch(ui: &mut Ui, name: Option<&str>, checked: &mut bool) -> Response {
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), sense);
+    if enabled && response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    if enabled
+        && response.has_focus()
+        && ui.input(|input| input.key_pressed(Key::Space) || input.key_pressed(Key::Enter))
+    {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let track = if !enabled {
+            COL_SURFACE0
+        } else if *checked {
+            if hovered {
+                COL_ACCENT_HOVER
+            } else {
+                COL_ACCENT
+            }
+        } else if hovered {
+            COL_SURFACE1
+        } else {
+            COL_SURFACE0
+        };
+        let stroke = if !enabled {
+            Stroke::new(1.0_f32, COL_SURFACE0)
+        } else if *checked {
+            Stroke::new(1.0_f32, COL_ACCENT_HOVER)
+        } else {
+            Stroke::new(1.0_f32, COL_SURFACE1)
+        };
+        let knob = if !enabled {
+            COL_OVERLAY
+        } else if *checked {
+            COL_CRUST
+        } else {
+            COL_TEXT
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 11.0, track);
+        painter.rect_stroke(rect, 11.0, stroke);
+        let knob_x = if *checked {
+            rect.right() - 11.0
+        } else {
+            rect.left() + 11.0
+        };
+        painter.circle_filled(Pos2::new(knob_x, rect.center().y), 7.5, knob);
+        if response.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), 13.0, Stroke::new(1.5_f32, COL_ACCENT));
+        }
+    }
+    if let Some(n) = name {
+        trace(n, rect);
+    }
+    response
+}
+
+fn toggle_with_label(ui: &mut Ui, value: &mut bool, label: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        if toggle_switch(ui, None, value).changed() {
+            changed = true;
+        }
+        let label_response = ui.add(
+            egui::Label::new(RichText::new(label).size(13.0).color(COL_TEXT)).sense(Sense::click()),
+        );
+        if label_response.clicked() && ui.is_enabled() {
+            *value = !*value;
+            changed = true;
+        }
+    });
+    changed
+}
+
 fn zone_options(zones: &BTreeMap<String, Zone>) -> Vec<String> {
     zones.keys().cloned().collect()
 }
@@ -896,6 +1346,7 @@ fn direction_from_name(s: &str) -> Direction {
         .find(|d| d.name() == s)
         .unwrap_or(Direction::Right)
 }
+
 fn pinch_from_name(s: &str) -> PinchMotion {
     [
         PinchMotion::In,
@@ -917,6 +1368,7 @@ fn gesture_controls(ui: &mut egui::Ui, id: &str, g: &mut Gesture) {
         GestureKind::Tap => 3,
     };
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         egui::ComboBox::from_id_salt(format!("{id}-fingers"))
             .selected_text(if fingers_opt == 0 {
                 "any fingers".into()
@@ -977,11 +1429,12 @@ fn gesture_controls(ui: &mut egui::Ui, id: &str, g: &mut Gesture) {
                 g.kind = GestureKind::Pinch(pinch_from_name(&sel));
             }
             GestureKind::Hold { mut delay_ms } => {
-                ui.label("extra delay ms");
+                field_label(ui, "extra delay");
                 ui.add(
                     egui::DragValue::new(&mut delay_ms)
                         .range(0..=60000)
-                        .speed(10),
+                        .speed(10)
+                        .suffix(" ms"),
                 );
                 g.kind = GestureKind::Hold { delay_ms };
             }
@@ -1003,17 +1456,18 @@ fn gesture_controls(ui: &mut egui::Ui, id: &str, g: &mut Gesture) {
 
 fn trigger_controls(ui: &mut egui::Ui, id: &str, t: &mut Trigger, zones: &[String]) {
     ui.horizontal(|ui| {
-        ui.label("Gesture:");
+        field_label(ui, "Gesture");
         gesture_controls(ui, id, &mut t.gesture);
     });
     ui.horizontal(|ui| {
-        ui.label("Start zone:");
+        field_label(ui, "Start zone");
         optional_zone_combo(ui, &format!("{id}-zone"), &mut t.zone, zones);
-        ui.label("End zone:");
+        ui.add_space(4.0);
+        field_label(ui, "End zone");
         optional_zone_combo(ui, &format!("{id}-endzone"), &mut t.end_zone, zones);
     });
     ui.horizontal(|ui| {
-        ui.label("Gate zone:");
+        field_label(ui, "Gate zone");
         let mut gate_zone = t.gate.as_ref().map(|g| g.zone.clone());
         let prev = gate_zone.clone();
         optional_zone_combo(ui, &format!("{id}-gatezone"), &mut gate_zone, zones);
@@ -1021,7 +1475,8 @@ fn trigger_controls(ui: &mut egui::Ui, id: &str, t: &mut Trigger, zones: &[Strin
             t.gate = gate_zone.map(|zone| GateConstraint { zone, fingers: 1 });
         }
         if let Some(g) = t.gate.as_mut() {
-            ui.label("anchor fingers:");
+            ui.add_space(4.0);
+            field_label(ui, "anchor fingers");
             ui.add(egui::DragValue::new(&mut g.fingers).range(1..=3));
         }
     });
@@ -1029,14 +1484,25 @@ fn trigger_controls(ui: &mut egui::Ui, id: &str, t: &mut Trigger, zones: &[Strin
 
 fn color_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.allocate_ui_with_layout(
+            Vec2::new(150.0, 28.0),
+            Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(RichText::new(label).size(13.0).color(COL_TEXT));
+            },
+        );
         let c = parse_hex_color(value);
         let mut rgb = [c.r(), c.g(), c.b()];
         if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
             *value = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
         }
-        ui.add(egui::TextEdit::singleline(value).desired_width(90.0));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .font(TextStyle::Monospace)
+                .desired_width(92.0),
+        );
     });
+    ui.add_space(4.0);
 }
 
 fn rename_zone(cfg: &mut Config, old: &str, new: &str) -> Result<(), String> {
@@ -1100,16 +1566,12 @@ fn rename_zone(cfg: &mut Config, old: &str, new: &str) -> Result<(), String> {
 fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
     let (w_mm, h_mm) = (state.draft.device.width_mm, state.draft.device.height_mm);
     let aspect = (h_mm / w_mm.max(1.0)) as f32;
-    let w = 300.0f32;
-    let h = (w * aspect).clamp(120.0, 230.0);
+    let w = 280.0f32;
+    let h = (w * aspect).clamp(120.0, 220.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, Color32::from_rgb(0x18, 0x18, 0x25));
-    painter.rect_stroke(
-        rect,
-        6.0,
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(0x45, 0x47, 0x5a)),
-    );
+    painter.rect_filled(rect, 8.0, COL_MANTLE);
+    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, COL_SURFACE1));
     let names: Vec<String> = state.draft.zones.keys().cloned().collect();
     let mut select: Option<String> = None;
     for name in &names {
@@ -1129,23 +1591,25 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
         let active = state.active_zone.as_deref() == Some(name.as_str());
         painter.rect_filled(
             zr,
-            2.0,
-            Color32::from_rgba_unmultiplied(0x89, 0xb4, 0xfa, if active { 90 } else { 45 }),
+            4.0,
+            Color32::from_rgba_unmultiplied(
+                COL_ACCENT.r(),
+                COL_ACCENT.g(),
+                COL_ACCENT.b(),
+                if active { 90 } else { 45 },
+            ),
         );
         painter.rect_stroke(
             zr,
-            2.0,
-            egui::Stroke::new(
-                if active { 2.0_f32 } else { 1.0_f32 },
-                Color32::from_rgb(0x89, 0xb4, 0xfa),
-            ),
+            4.0,
+            Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, COL_ACCENT),
         );
         painter.text(
-            zr.min + Vec2::new(3.0, 2.0),
+            zr.min + Vec2::new(4.0, 3.0),
             Align2::LEFT_TOP,
             name,
             egui::FontId::proportional(10.0),
-            Color32::from_rgb(0xcd, 0xd6, 0xf4),
+            COL_TEXT,
         );
         let body = ui.interact(
             zr.shrink2(Vec2::new(4.0, 4.0)),
@@ -1168,7 +1632,7 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
             Pos2::new(zr.max.x - 9.0, zr.max.y - 9.0),
             Vec2::new(9.0, 9.0),
         );
-        painter.rect_filled(handle, 2.0, Color32::from_rgb(0xb4, 0xbe, 0xfe));
+        painter.rect_filled(handle, 2.0, COL_ACCENT);
         let hr = ui.interact(
             handle,
             ui.id().with(("zone-handle", name)),
@@ -1189,271 +1653,364 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
 }
 
 fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
-    let zones = zone_options(&state.draft.zones);
-    ui.heading("Device & Pad");
-    ui.label("Select the touchpad and calibrate its coordinates.");
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Selection mode:");
-        let mut mode = state.draft.device.mode;
-        egui::ComboBox::from_id_salt("dev-mode")
-            .selected_text(match mode {
-                crate::config::DeviceMode::Auto => "auto",
-                crate::config::DeviceMode::All => "all",
-                crate::config::DeviceMode::Name => "name",
-                crate::config::DeviceMode::Path => "path",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, crate::config::DeviceMode::Auto, "auto");
-                ui.selectable_value(&mut mode, crate::config::DeviceMode::All, "all");
-                ui.selectable_value(&mut mode, crate::config::DeviceMode::Name, "name");
-                ui.selectable_value(&mut mode, crate::config::DeviceMode::Path, "path");
-            });
-        state.draft.device.mode = mode;
-    });
-    ui.horizontal(|ui| {
-        ui.label("Name:");
-        ui.add(egui::TextEdit::singleline(&mut state.draft.device.name).desired_width(360.0));
-    });
-    ui.horizontal(|ui| {
-        ui.label("Path:");
-        ui.add(egui::TextEdit::singleline(&mut state.draft.device.path).desired_width(360.0));
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut state.draft.device.swap_xy, "Swap XY");
-        ui.checkbox(&mut state.draft.device.invert_x, "Invert X");
-        ui.checkbox(&mut state.draft.device.invert_y, "Invert Y");
-    });
-    ui.horizontal(|ui| {
-        ui.label("Fallback width mm:");
-        ui.add(
-            egui::DragValue::new(&mut state.draft.device.width_mm)
-                .range(10.0..=500.0)
-                .speed(1.0),
-        );
-        ui.label("height mm:");
-        ui.add(
-            egui::DragValue::new(&mut state.draft.device.height_mm)
-                .range(10.0..=500.0)
-                .speed(1.0),
-        );
-    });
-    ui.separator();
-    ui.heading("Pad map / zones");
-    ui.label(
-        "Drag a zone to move it; drag the bottom-right handle to resize. Percent fields are exact.",
-    );
-    ui.horizontal_top(|ui| {
-        zone_preview(ui, state);
-        ui.vertical(|ui| {
-            ui.label("Zones");
-            let names: Vec<String> = state.draft.zones.keys().cloned().collect();
-            for name in &names {
-                ui.horizontal(|ui| {
-                    let active = state.active_zone.as_deref() == Some(name.as_str());
-                    if ui.selectable_label(active, name).clicked() {
-                        state.active_zone = Some(name.clone());
-                        state.rename_buf = name.clone();
-                    }
-                    if traced_button(ui, &format!("delete-zone-{name}"), true, "delete") {
-                        state.draft.zones.remove(name);
-                        if state.active_zone.as_deref() == Some(name.as_str()) {
-                            state.active_zone = None;
-                        }
-                    }
+    panel_heading(ui, Page::Device.label(), Page::Device.description());
+    card(ui, |ui| {
+        section_heading(ui, "TOUCHPAD");
+        setting_row(ui, "Selection mode", |ui| {
+            let mut mode = state.draft.device.mode;
+            egui::ComboBox::from_id_salt("dev-mode")
+                .selected_text(match mode {
+                    crate::config::DeviceMode::Auto => "auto",
+                    crate::config::DeviceMode::All => "all",
+                    crate::config::DeviceMode::Name => "name",
+                    crate::config::DeviceMode::Path => "path",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, crate::config::DeviceMode::Auto, "auto");
+                    ui.selectable_value(&mut mode, crate::config::DeviceMode::All, "all");
+                    ui.selectable_value(&mut mode, crate::config::DeviceMode::Name, "name");
+                    ui.selectable_value(&mut mode, crate::config::DeviceMode::Path, "path");
                 });
-                if state.active_zone.as_deref() == Some(name.as_str()) {
-                    let mut commit_rename = false;
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.rename_buf).desired_width(110.0),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            commit_rename = true;
-                        }
-                        if traced_button(ui, "rename-zone", true, "Rename") {
-                            commit_rename = true;
-                        }
-                    });
-                    if commit_rename && state.rename_buf != *name {
-                        let new_name = state.rename_buf.trim().to_string();
-                        match rename_zone(&mut state.draft, name, &new_name) {
-                            Ok(()) => {
-                                state.active_zone = Some(new_name.clone());
-                                state.rename_buf = new_name;
-                                state.status = Some(("Zone renamed".into(), true));
-                            }
-                            Err(e) => state.status = Some((e, false)),
-                        }
-                    }
-                }
-                if state.active_zone.as_deref() == Some(name.as_str())
-                    && let Some(z) = state.draft.zones.get_mut(name)
-                {
-                    ui.horizontal(|ui| {
-                        ui.label("x%");
-                        ui.add(
-                            egui::DragValue::new(&mut z.x)
-                                .range(0.0..=1.0)
-                                .speed(0.005)
-                                .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
-                        );
-                        ui.label("y%");
-                        ui.add(
-                            egui::DragValue::new(&mut z.y)
-                                .range(0.0..=1.0)
-                                .speed(0.005)
-                                .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("w%");
-                        ui.add(
-                            egui::DragValue::new(&mut z.w)
-                                .range(0.01..=1.0)
-                                .speed(0.005)
-                                .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
-                        );
-                        ui.label("h%");
-                        ui.add(
-                            egui::DragValue::new(&mut z.h)
-                                .range(0.01..=1.0)
-                                .speed(0.005)
-                                .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
-                        );
-                    });
-                }
-            }
-            if traced_button(ui, "add-zone", true, "Add zone") {
-                let mut n = 1;
-                let name = loop {
-                    let c = format!("zone-{n}");
-                    if !state.draft.zones.contains_key(&c) {
-                        break c;
-                    }
-                    n += 1;
-                };
-                state.draft.zones.insert(
-                    name.clone(),
-                    Zone {
-                        name: name.clone(),
-                        x: 0.05,
-                        y: 0.05,
-                        w: 0.25,
-                        h: 0.2,
-                    },
-                );
-                state.rename_buf = name.clone();
-                state.active_zone = Some(name);
-            }
+            state.draft.device.mode = mode;
+        });
+        setting_row(ui, "Device name", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut state.draft.device.name).desired_width(320.0));
+        });
+        setting_row(ui, "Device path", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut state.draft.device.path).desired_width(320.0));
+        });
+        setting_row(ui, "Orientation", |ui| {
+            toggle_with_label(ui, &mut state.draft.device.swap_xy, "Swap XY");
+            ui.add_space(6.0);
+            toggle_with_label(ui, &mut state.draft.device.invert_x, "Invert X");
+            ui.add_space(6.0);
+            toggle_with_label(ui, &mut state.draft.device.invert_y, "Invert Y");
+        });
+        setting_row(ui, "Fallback size", |ui| {
+            ui.add_sized(
+                [110.0, 28.0],
+                egui::DragValue::new(&mut state.draft.device.width_mm)
+                    .range(10.0..=500.0)
+                    .speed(1.0)
+                    .suffix(" mm"),
+            );
+            ui.label(RichText::new("×").size(12.0).color(COL_SUBTEXT));
+            ui.add_sized(
+                [110.0, 28.0],
+                egui::DragValue::new(&mut state.draft.device.height_mm)
+                    .range(10.0..=500.0)
+                    .speed(1.0)
+                    .suffix(" mm"),
+            );
         });
     });
-    let _ = zones;
+    card(ui, |ui| {
+        section_heading(ui, "PAD MAP & ZONES");
+        ui.label(
+            RichText::new(
+                "Drag a zone to move it; drag the bottom-right lavender handle to resize. Percent fields are exact.",
+            )
+            .size(12.0)
+            .color(COL_SUBTEXT),
+        );
+        ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            zone_preview(ui, state);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                section_heading(ui, "ZONES");
+                let names: Vec<String> = state.draft.zones.keys().cloned().collect();
+                for name in &names {
+                    ui.horizontal(|ui| {
+                        let active = state.active_zone.as_deref() == Some(name.as_str());
+                        let resp = ui.selectable_label(
+                            active,
+                            RichText::new(name).size(13.0).color(if active {
+                                COL_TEXT
+                            } else {
+                                COL_SUBTEXT
+                            }),
+                        );
+                        if resp.clicked() {
+                            state.active_zone = Some(name.clone());
+                            state.rename_buf = name.clone();
+                        }
+                        if compact_button(
+                            ui,
+                            Some(&format!("delete-zone-{name}")),
+                            "delete",
+                            ButtonKind::DangerGhost,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            state.draft.zones.remove(name);
+                            if state.active_zone.as_deref() == Some(name.as_str()) {
+                                state.active_zone = None;
+                            }
+                        }
+                    });
+                    if state.active_zone.as_deref() == Some(name.as_str()) {
+                        let mut commit_rename = false;
+                        ui.horizontal(|ui| {
+                            field_label(ui, "Name");
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut state.rename_buf)
+                                    .desired_width(110.0),
+                            );
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                commit_rename = true;
+                            }
+                            if compact_button(
+                                ui,
+                                Some("rename-zone"),
+                                "Rename",
+                                ButtonKind::Secondary,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                commit_rename = true;
+                            }
+                        });
+                        if commit_rename && state.rename_buf != *name {
+                            let new_name = state.rename_buf.trim().to_string();
+                            match rename_zone(&mut state.draft, name, &new_name) {
+                                Ok(()) => {
+                                    state.active_zone = Some(new_name.clone());
+                                    state.rename_buf = new_name;
+                                    state.status = Some(("Zone renamed".into(), true));
+                                }
+                                Err(e) => state.status = Some((e, false)),
+                            }
+                        }
+                    }
+                    if state.active_zone.as_deref() == Some(name.as_str())
+                        && let Some(z) = state.draft.zones.get_mut(name)
+                    {
+                        ui.horizontal(|ui| {
+                            field_label(ui, "x %");
+                            ui.add(
+                                egui::DragValue::new(&mut z.x)
+                                    .range(0.0..=1.0)
+                                    .speed(0.005)
+                                    .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
+                            );
+                            field_label(ui, "y %");
+                            ui.add(
+                                egui::DragValue::new(&mut z.y)
+                                    .range(0.0..=1.0)
+                                    .speed(0.005)
+                                    .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            field_label(ui, "w %");
+                            ui.add(
+                                egui::DragValue::new(&mut z.w)
+                                    .range(0.01..=1.0)
+                                    .speed(0.005)
+                                    .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
+                            );
+                            field_label(ui, "h %");
+                            ui.add(
+                                egui::DragValue::new(&mut z.h)
+                                    .range(0.01..=1.0)
+                                    .speed(0.005)
+                                    .custom_formatter(|v, _| format!("{:.1}", v * 100.0)),
+                            );
+                        });
+                    }
+                }
+                ui.add_space(6.0);
+                if action_button(
+                    ui,
+                    Some("add-zone"),
+                    "Add zone",
+                    ButtonKind::Secondary,
+                    true,
+                )
+                .clicked()
+                {
+                    let mut n = 1;
+                    let name = loop {
+                        let c = format!("zone-{n}");
+                        if !state.draft.zones.contains_key(&c) {
+                            break c;
+                        }
+                        n += 1;
+                    };
+                    state.draft.zones.insert(
+                        name.clone(),
+                        Zone {
+                            name: name.clone(),
+                            x: 0.05,
+                            y: 0.05,
+                            w: 0.25,
+                            h: 0.2,
+                        },
+                    );
+                    state.rename_buf = name.clone();
+                    state.active_zone = Some(name);
+                }
+            });
+        });
+    });
 }
 
 fn page_engine(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Engine");
-    ui.label("Recognition thresholds (millimetres, degrees, milliseconds).");
-    ui.separator();
+    panel_heading(ui, Page::Engine.label(), Page::Engine.description());
     let e = &mut state.draft.engine;
-    egui::Grid::new("engine-grid")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Swipe threshold mm");
-            ui.add(
+    card(ui, |ui| {
+        section_heading(ui, "GESTURE THRESHOLDS");
+        setting_row(ui, "Swipe threshold", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.swipe_threshold_mm)
                     .range(1.0..=200.0)
-                    .speed(0.5),
+                    .speed(0.5)
+                    .max_decimals(1)
+                    .suffix(" mm"),
             );
-            ui.end_row();
-            ui.label("Pinch threshold mm");
-            ui.add(
+        });
+        setting_row(ui, "Pinch threshold", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.pinch_threshold_mm)
                     .range(1.0..=100.0)
-                    .speed(0.5),
+                    .speed(0.5)
+                    .max_decimals(1)
+                    .suffix(" mm"),
             );
-            ui.end_row();
-            ui.label("Rotate threshold deg");
-            ui.add(
+        });
+        setting_row(ui, "Rotate threshold", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.rotate_threshold_deg)
                     .range(1.0..=180.0)
-                    .speed(0.5),
+                    .speed(0.5)
+                    .max_decimals(1)
+                    .suffix(" deg"),
             );
-            ui.end_row();
-            ui.label("Tap max ms");
-            ui.add(egui::DragValue::new(&mut e.tap_max_ms).range(20..=2000));
-            ui.end_row();
-            ui.label("Tap slop mm");
-            ui.add(
+        });
+        setting_row(ui, "Tap maximum", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
+                egui::DragValue::new(&mut e.tap_max_ms)
+                    .range(20..=2000)
+                    .suffix(" ms"),
+            );
+        });
+        setting_row(ui, "Tap movement slop", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.tap_slop_mm)
                     .range(0.5..=50.0)
-                    .speed(0.1),
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix(" mm"),
             );
-            ui.end_row();
-            ui.label("Hold ms");
-            ui.add(
+        });
+    });
+    card(ui, |ui| {
+        section_heading(ui, "HOLD & TIMING");
+        setting_row(ui, "Hold duration", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.hold_ms)
                     .range(50..=5000)
-                    .speed(10),
+                    .speed(10)
+                    .suffix(" ms"),
             );
-            ui.end_row();
-            ui.label("Hold slop mm");
-            ui.add(
+        });
+        setting_row(ui, "Hold movement slop", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.hold_slop_mm)
                     .range(0.5..=50.0)
-                    .speed(0.1),
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix(" mm"),
             );
-            ui.end_row();
-            ui.label("Gate anchor slop mm");
-            ui.add(
+        });
+        setting_row(ui, "Gate anchor slop", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.gate_slop_mm)
                     .range(0.5..=50.0)
-                    .speed(0.1),
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix(" mm"),
             );
-            ui.end_row();
-            ui.label("Timeout ms (0 = off)");
-            ui.add(
+        });
+        setting_row(ui, "Recognition timeout", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut e.timeout_ms)
                     .range(0..=60000)
-                    .speed(10),
+                    .speed(10)
+                    .suffix(" ms"),
             );
-            ui.end_row();
+            field_label(ui, "0 disables");
         });
+    });
 }
 
 fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Bindings");
-    ui.label("A gesture that completes runs its shell command. Exact finger count beats wildcard; zones beat unconstrained.");
-    ui.separator();
+    panel_heading(ui, Page::Bindings.label(), Page::Bindings.description());
+    let add_clicked = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                action_button(
+                    ui,
+                    Some("add-binding"),
+                    "Add binding",
+                    ButtonKind::Secondary,
+                    true,
+                )
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(8.0);
     let zones = zone_options(&state.draft.zones);
     let mut remove: Option<usize> = None;
     for (i, b) in state.draft.bindings.iter_mut().enumerate() {
-        ui.group(|ui| {
+        card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("Binding {}", i + 1));
-                ui.label("Name:");
-                ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(160.0));
-                if traced_button(ui, &format!("delete-binding-{i}"), true, "delete") {
-                    remove = Some(i);
-                }
+                ui.label(
+                    RichText::new(format!("Binding {}", i + 1))
+                        .size(14.5)
+                        .strong()
+                        .color(COL_TEXT),
+                );
+                ui.add_space(4.0);
+                field_label(ui, "Name");
+                ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(150.0));
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if compact_button(
+                        ui,
+                        Some(&format!("delete-binding-{i}")),
+                        "delete",
+                        ButtonKind::DangerGhost,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
             });
             trigger_controls(ui, &format!("bind-{i}"), &mut b.trigger, &zones);
-            ui.horizontal(|ui| {
-                ui.label("Command:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut b.command)
-                        .desired_width(560.0)
-                        .code_editor(),
-                );
-            });
+            command_row(ui, &mut b.command);
         });
     }
     if let Some(i) = remove {
         state.draft.bindings.remove(i);
     }
-    if traced_button(ui, "add-binding", true, "Add binding") {
+    if add_clicked {
         let n = state.draft.bindings.len() + 1;
         state.draft.bindings.push(Binding {
             name: format!("binding-{n}"),
@@ -1469,46 +2026,108 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
 }
 
 fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Sequences");
-    ui.label("Two to six gestures performed in order. The next step must complete within window_ms of the previous one.");
-    ui.separator();
+    panel_heading(ui, Page::Sequences.label(), Page::Sequences.description());
+    let add_clicked = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                action_button(
+                    ui,
+                    Some("add-sequence"),
+                    "Add sequence",
+                    ButtonKind::Secondary,
+                    true,
+                )
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(8.0);
     let zones = zone_options(&state.draft.zones);
     let mut remove_seq: Option<usize> = None;
     for (i, sq) in state.draft.sequences.iter_mut().enumerate() {
-        ui.group(|ui| {
+        card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("Sequence {}", i + 1));
-                ui.label("Name:");
-                ui.add(egui::TextEdit::singleline(&mut sq.name).desired_width(140.0));
-                ui.label("Window ms:");
+                ui.label(
+                    RichText::new(format!("Sequence {}", i + 1))
+                        .size(14.5)
+                        .strong()
+                        .color(COL_TEXT),
+                );
+                ui.add_space(4.0);
+                field_label(ui, "Name");
+                ui.add(egui::TextEdit::singleline(&mut sq.name).desired_width(130.0));
+                field_label(ui, "Window");
                 ui.add(
                     egui::DragValue::new(&mut sq.window_ms)
                         .range(50..=10000)
-                        .speed(10),
+                        .speed(10)
+                        .suffix(" ms"),
                 );
-                if traced_button(ui, &format!("delete-sequence-{i}"), true, "delete") {
-                    remove_seq = Some(i);
-                }
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if compact_button(
+                        ui,
+                        Some(&format!("delete-sequence-{i}")),
+                        "delete",
+                        ButtonKind::DangerGhost,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        remove_seq = Some(i);
+                    }
+                });
             });
+            ui.add_space(4.0);
             let mut remove_step: Option<usize> = None;
             let can_remove_step = sq.steps.len() > 2;
             for (j, st) in sq.steps.iter_mut().enumerate() {
-                ui.horizontal_top(|ui| {
-                    ui.label(format!("Step {}:", j + 1));
-                    ui.vertical(|ui| {
+                egui::Frame::none()
+                    .fill(COL_MANTLE)
+                    .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
+                    .rounding(8.0)
+                    .inner_margin(Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Step {}", j + 1))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(COL_TEXT),
+                            );
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if can_remove_step
+                                    && compact_button(
+                                        ui,
+                                        Some(&format!("remove-step-{i}-{j}")),
+                                        "remove",
+                                        ButtonKind::DangerGhost,
+                                        true,
+                                    )
+                                    .clicked()
+                                {
+                                    remove_step = Some(j);
+                                }
+                            });
+                        });
                         trigger_controls(ui, &format!("seq-{i}-step-{j}"), st, &zones);
                     });
-                    if can_remove_step
-                        && traced_button(ui, &format!("remove-step-{i}-{j}"), true, "remove")
-                    {
-                        remove_step = Some(j);
-                    }
-                });
+                ui.add_space(6.0);
             }
             if let Some(j) = remove_step {
                 sq.steps.remove(j);
             }
-            if sq.steps.len() < 6 && traced_button(ui, &format!("add-step-{i}"), true, "Add step") {
+            if sq.steps.len() < 6
+                && action_button(
+                    ui,
+                    Some(&format!("add-step-{i}")),
+                    "Add step",
+                    ButtonKind::Secondary,
+                    true,
+                )
+                .clicked()
+            {
                 sq.steps.push(Trigger {
                     gesture: parse_gesture("4-finger-tap").unwrap(),
                     zone: None,
@@ -1516,20 +2135,14 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
                     gate: None,
                 });
             }
-            ui.horizontal(|ui| {
-                ui.label("Command:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut sq.command)
-                        .desired_width(500.0)
-                        .code_editor(),
-                );
-            });
+            ui.add_space(6.0);
+            command_row(ui, &mut sq.command);
         });
     }
     if let Some(i) = remove_seq {
         state.draft.sequences.remove(i);
     }
-    if traced_button(ui, "add-sequence", true, "Add sequence") {
+    if add_clicked {
         let n = state.draft.sequences.len() + 1;
         state.draft.sequences.push(Sequence {
             name: format!("sequence-{n}"),
@@ -1554,75 +2167,98 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
 }
 
 fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Axes");
-    ui.label(
-        "Continuous zone controls: absolute (position = value) or relative (movement = steps).",
-    );
-    ui.separator();
+    panel_heading(ui, Page::Axes.label(), Page::Axes.description());
     let zones = zone_options(&state.draft.zones);
+    let add_clicked = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                action_button(
+                    ui,
+                    Some("add-axis"),
+                    "Add axis",
+                    ButtonKind::Secondary,
+                    !zones.is_empty(),
+                )
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(8.0);
     let mut remove: Option<usize> = None;
     for (i, a) in state.draft.axes.iter_mut().enumerate() {
-        ui.group(|ui| {
+        card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("Axis {}", i + 1));
-                ui.label("Name:");
-                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(120.0));
-                ui.label("Zone:");
+                ui.label(
+                    RichText::new(format!("Axis {}", i + 1))
+                        .size(14.5)
+                        .strong()
+                        .color(COL_TEXT),
+                );
+                ui.add_space(4.0);
+                field_label(ui, "Name");
+                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(110.0));
+                field_label(ui, "Zone");
                 required_zone_combo(ui, &format!("axis-{i}-zone"), &mut a.zone, &zones);
-                if traced_button(ui, &format!("delete-axis-{i}"), true, "delete") {
-                    remove = Some(i);
-                }
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if compact_button(
+                        ui,
+                        Some(&format!("delete-axis-{i}")),
+                        "delete",
+                        ButtonKind::DangerGhost,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
             });
             ui.horizontal(|ui| {
-                ui.label("Axis:");
+                field_label(ui, "Axis");
                 egui::ComboBox::from_id_salt(format!("axis-{i}-axis"))
                     .selected_text(a.axis.as_str())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut a.axis, AxisKind::X, "x");
                         ui.selectable_value(&mut a.axis, AxisKind::Y, "y");
                     });
-                ui.label("Mode:");
+                field_label(ui, "Mode");
                 egui::ComboBox::from_id_salt(format!("axis-{i}-mode"))
                     .selected_text(a.mode.as_str())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut a.mode, AxisMode::Absolute, "absolute");
                         ui.selectable_value(&mut a.mode, AxisMode::Relative, "relative");
                     });
-                ui.label("Fingers:");
+                field_label(ui, "Fingers");
                 ui.add(egui::DragValue::new(&mut a.fingers).range(1..=5));
-                ui.label("Hold ms:");
+                field_label(ui, "Hold");
                 ui.add(
                     egui::DragValue::new(&mut a.hold_ms)
                         .range(0..=5000)
-                        .speed(10),
+                        .speed(10)
+                        .suffix(" ms"),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label("Step %:");
+                field_label(ui, "Step %");
                 ui.add(
                     egui::DragValue::new(&mut a.step_pct)
                         .range(0.1..=50.0)
-                        .speed(0.1),
+                        .speed(0.1)
+                        .max_decimals(1),
                 );
-                ui.checkbox(&mut a.invert, "Invert");
-                ui.checkbox(&mut a.overlay, "Show popup");
-                ui.label("Label:");
-                ui.add(egui::TextEdit::singleline(&mut a.label).desired_width(130.0));
+                toggle_with_label(ui, &mut a.invert, "Invert");
+                toggle_with_label(ui, &mut a.overlay, "Show popup");
+                field_label(ui, "Label");
+                ui.add(egui::TextEdit::singleline(&mut a.label).desired_width(110.0));
             });
-            ui.horizontal(|ui| {
-                ui.label("Command:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut a.command)
-                        .desired_width(560.0)
-                        .code_editor(),
-                );
-            });
+            command_row(ui, &mut a.command);
         });
     }
     if let Some(i) = remove {
         state.draft.axes.remove(i);
     }
-    if traced_button(ui, "add-axis", true, "Add axis") && !zones.is_empty() {
+    if add_clicked {
         let n = state.draft.axes.len() + 1;
         state.draft.axes.push(Axis {
             name: format!("axis-{n}"),
@@ -1641,55 +2277,124 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
 }
 
 fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Docks");
-    ui.label("Pad-driven quick-actions dock: equal horizontal pad segments select items; full lift commits.");
-    ui.separator();
+    panel_heading(ui, Page::Docks.label(), Page::Docks.description());
     let zones = zone_options(&state.draft.zones);
+    let add_clicked = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                action_button(
+                    ui,
+                    Some("add-dock"),
+                    "Add dock",
+                    ButtonKind::Secondary,
+                    !zones.is_empty(),
+                )
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(8.0);
     let mut remove: Option<usize> = None;
     for (i, d) in state.draft.docks.iter_mut().enumerate() {
-        ui.group(|ui| {
+        card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("Dock {}", i + 1));
-                ui.label("Name:");
-                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(130.0));
-                ui.label("Zone:");
+                ui.label(
+                    RichText::new(format!("Dock {}", i + 1))
+                        .size(14.5)
+                        .strong()
+                        .color(COL_TEXT),
+                );
+                ui.add_space(4.0);
+                field_label(ui, "Name");
+                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(120.0));
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if compact_button(
+                        ui,
+                        Some(&format!("delete-dock-{i}")),
+                        "delete",
+                        ButtonKind::DangerGhost,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                field_label(ui, "Zone");
                 required_zone_combo(ui, &format!("dock-{i}-zone"), &mut d.zone, &zones);
-                ui.label("Fingers:");
+                field_label(ui, "Fingers");
                 ui.add(egui::DragValue::new(&mut d.fingers).range(1..=5));
-                ui.label("Hold ms:");
+                field_label(ui, "Hold");
                 ui.add(
                     egui::DragValue::new(&mut d.hold_ms)
                         .range(0..=5000)
-                        .speed(10),
+                        .speed(10)
+                        .suffix(" ms"),
                 );
-                if traced_button(ui, &format!("delete-dock-{i}"), true, "delete") {
-                    remove = Some(i);
-                }
             });
+            ui.add_space(4.0);
             let mut rm_item: Option<usize> = None;
             let can_remove_item = d.items.len() > 1;
             for (j, it) in d.items.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    if can_remove_item
-                        && traced_button(ui, &format!("remove-item-{i}-{j}"), true, "remove")
-                    {
-                        rm_item = Some(j);
-                    }
-                    ui.label(format!("Item {}:", j + 1));
-                    ui.label("Label:");
-                    ui.add(egui::TextEdit::singleline(&mut it.label).desired_width(90.0));
-                    ui.label("Command:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut it.command)
-                            .desired_width(240.0)
-                            .code_editor(),
-                    );
-                });
+                egui::Frame::none()
+                    .fill(COL_MANTLE)
+                    .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
+                    .rounding(8.0)
+                    .inner_margin(Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Item {}", j + 1))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(COL_TEXT),
+                            );
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if can_remove_item
+                                    && compact_button(
+                                        ui,
+                                        Some(&format!("remove-item-{i}-{j}")),
+                                        "remove",
+                                        ButtonKind::DangerGhost,
+                                        true,
+                                    )
+                                    .clicked()
+                                {
+                                    rm_item = Some(j);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            field_label(ui, "Label");
+                            ui.add(egui::TextEdit::singleline(&mut it.label).desired_width(140.0));
+                            field_label(ui, "Command");
+                            let width = (ui.available_width() - 4.0).max(100.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut it.command)
+                                    .code_editor()
+                                    .desired_width(width),
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
             }
             if let Some(j) = rm_item {
                 d.items.remove(j);
             }
-            if d.items.len() < 12 && traced_button(ui, &format!("add-item-{i}"), true, "Add item") {
+            if d.items.len() < 12
+                && action_button(
+                    ui,
+                    Some(&format!("add-item-{i}")),
+                    "Add item",
+                    ButtonKind::Secondary,
+                    true,
+                )
+                .clicked()
+            {
                 d.items.push(DockItem {
                     label: format!("Item {}", d.items.len() + 1),
                     command: "true".into(),
@@ -1700,7 +2405,7 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
     if let Some(i) = remove {
         state.draft.docks.remove(i);
     }
-    if traced_button(ui, "add-dock", true, "Add dock") && !zones.is_empty() {
+    if add_clicked {
         let n = state.draft.docks.len() + 1;
         state.draft.docks.push(Dock {
             name: format!("dock-{n}"),
@@ -1715,98 +2420,240 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
     }
 }
 
+fn pad_map_placement_preview(ui: &mut Ui, hud: &mut crate::config::HudConfig) {
+    let w = ui.available_width().max(200.0);
+    let h = (w * 0.52).clamp(150.0, 220.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let margin = 10.0f32;
+    let card_w = (w * 0.27).clamp(80.0, 170.0);
+    let card_h = card_w * (210.0 / 256.0);
+    let tx = (w - card_w - 2.0 * margin).max(0.0);
+    let ty = (h - card_h - 2.0 * margin).max(0.0);
+    let response = ui.interact(
+        rect,
+        ui.id().with("pad-map-placement-preview"),
+        Sense::click_and_drag(),
+    );
+    if response.dragged() {
+        let d = response.drag_delta();
+        if tx > 0.0 {
+            hud.pad_map_x = (hud.pad_map_x + f64::from(d.x) / f64::from(tx)).clamp(0.0, 1.0);
+        }
+        if ty > 0.0 {
+            hud.pad_map_y = (hud.pad_map_y + f64::from(d.y) / f64::from(ty)).clamp(0.0, 1.0);
+        }
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 10.0, COL_MANTLE);
+    painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, COL_SURFACE1));
+    let cx = rect.min.x + margin + hud.pad_map_x as f32 * tx;
+    let cy = rect.min.y + margin + hud.pad_map_y as f32 * ty;
+    let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
+    painter.rect_filled(card_rect, 7.0, COL_CARD);
+    painter.rect_stroke(
+        card_rect,
+        7.0,
+        Stroke::new(
+            if response.hovered() { 1.5_f32 } else { 1.0_f32 },
+            COL_ACCENT,
+        ),
+    );
+    painter.text(
+        Pos2::new(card_rect.min.x + 8.0, card_rect.min.y + 11.0),
+        Align2::LEFT_CENTER,
+        "Pad map",
+        FontId::proportional(10.0),
+        COL_SUBTEXT,
+    );
+    let pad_rect = Rect::from_min_max(
+        Pos2::new(card_rect.min.x + 8.0, card_rect.min.y + 22.0),
+        Pos2::new(card_rect.max.x - 8.0, card_rect.max.y - 8.0),
+    );
+    painter.rect_filled(pad_rect, 4.0, COL_SURFACE0);
+    painter.rect_stroke(pad_rect, 4.0, Stroke::new(1.0_f32, COL_SURFACE1));
+    painter.circle_filled(pad_rect.center(), 3.0, COL_ACCENT);
+}
+
 fn page_theme(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("HUD Theme");
-    ui.label("Quick-actions dock, axis popup, and pad map geometry and colours.");
-    ui.separator();
+    panel_heading(ui, Page::Theme.label(), Page::Theme.description());
     let h = &mut state.draft.hud;
-    egui::Grid::new("hud-grid")
-        .num_columns(2)
-        .spacing([16.0, 6.0])
-        .show(ui, |ui| {
-            ui.label("Item width px");
-            ui.add(
+    card(ui, |ui| {
+        section_heading(ui, "DOCK & POPUP GEOMETRY");
+        setting_row(ui, "Item width", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.item_width)
                     .range(48.0..=400.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Item height px");
-            ui.add(
+        });
+        setting_row(ui, "Item height", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.item_height)
                     .range(24.0..=120.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Item gap px");
-            ui.add(
+        });
+        setting_row(ui, "Item gap", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.item_gap)
                     .range(0.0..=64.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Padding px");
-            ui.add(
+        });
+        setting_row(ui, "Padding", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.padding)
                     .range(0.0..=64.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Margin top px");
-            ui.add(
+        });
+        setting_row(ui, "Top margin", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.margin_top)
                     .range(0.0..=400.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Corner radius px");
-            ui.add(
+        });
+        setting_row(ui, "Corner radius", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.corner_radius)
                     .range(0.0..=64.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
-            ui.label("Font size px");
-            ui.add(
+        });
+        setting_row(ui, "Font size", |ui| {
+            ui.add_sized(
+                [150.0, 28.0],
                 egui::DragValue::new(&mut h.font_size)
                     .range(9.0..=48.0)
-                    .speed(1.0),
+                    .speed(1.0)
+                    .suffix(" px"),
             );
-            ui.end_row();
         });
-    ui.separator();
-    color_row(ui, "Background", &mut h.background);
-    color_row(ui, "Surface", &mut h.surface);
-    color_row(ui, "Border", &mut h.border);
-    color_row(ui, "Text", &mut h.text);
-    color_row(ui, "Accent", &mut h.accent);
-    color_row(ui, "Accent text", &mut h.accent_text);
+    });
+    card(ui, |ui| {
+        section_heading(ui, "PAD MAP PLACEMENT");
+        ui.label(
+            RichText::new(
+                "Drag the pad-map card inside the monitor preview, or set exact percentages. On the desktop you can also drag the live pad map directly.",
+            )
+            .size(12.0)
+            .color(COL_SUBTEXT),
+        );
+        ui.add_space(8.0);
+        pad_map_placement_preview(ui, h);
+        ui.add_space(8.0);
+        setting_row(ui, "Horizontal position", |ui| {
+            let mut pct = h.pad_map_x * 100.0;
+            ui.add_sized(
+                [110.0, 28.0],
+                egui::DragValue::new(&mut pct)
+                    .range(0.0..=100.0)
+                    .speed(1.0)
+                    .max_decimals(1)
+                    .suffix(" %"),
+            );
+            h.pad_map_x = (pct / 100.0).clamp(0.0, 1.0);
+            field_label(ui, "0 = left, 100 = right");
+        });
+        setting_row(ui, "Vertical position", |ui| {
+            let mut pct = h.pad_map_y * 100.0;
+            ui.add_sized(
+                [110.0, 28.0],
+                egui::DragValue::new(&mut pct)
+                    .range(0.0..=100.0)
+                    .speed(1.0)
+                    .max_decimals(1)
+                    .suffix(" %"),
+            );
+            h.pad_map_y = (pct / 100.0).clamp(0.0, 1.0);
+            field_label(ui, "0 = top, 100 = bottom");
+        });
+    });
+    card(ui, |ui| {
+        section_heading(ui, "COLOURS");
+        ui.label(
+            RichText::new("Catppuccin Mocha palette; colours are validated as #rrggbb.")
+                .size(12.0)
+                .color(COL_SUBTEXT),
+        );
+        ui.add_space(8.0);
+        let swatches: [(&str, &String); 6] = [
+            ("Background", &h.background),
+            ("Surface", &h.surface),
+            ("Border", &h.border),
+            ("Text", &h.text),
+            ("Accent", &h.accent),
+            ("Accent text", &h.accent_text),
+        ];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (name, value) in swatches {
+                let c = parse_hex_color(value);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 26.0), Sense::hover());
+                let painter = ui.painter_at(r);
+                painter.rect_filled(r, 6.0, c);
+                painter.rect_stroke(r, 6.0, Stroke::new(1.0_f32, COL_SURFACE1));
+                let _ = resp.on_hover_text(format!("{name}: {value}"));
+            }
+        });
+        ui.add_space(10.0);
+        color_row(ui, "Background", &mut h.background);
+        color_row(ui, "Surface", &mut h.surface);
+        color_row(ui, "Border", &mut h.border);
+        color_row(ui, "Text", &mut h.text);
+        color_row(ui, "Accent", &mut h.accent);
+        color_row(ui, "Accent text", &mut h.accent_text);
+    });
 }
 
 fn page_raw(ui: &mut egui::Ui, state: &mut UiState) {
-    ui.heading("Raw TOML");
-    ui.label("Effective canonical TOML for the current draft. Edit and load to replace the draft; Apply/Save validates with the normal parser.");
-    ui.separator();
-    egui::ScrollArea::vertical()
-        .max_height(380.0)
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut state.raw_text)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(18),
-            );
-        });
-    if traced_button(ui, "raw-load", true, "Load raw TOML into draft") {
-        match Config::parse(&state.raw_text) {
-            Ok(cfg) => {
-                state.draft = cfg;
-                state.raw_text = state.draft_toml();
-                state.status = Some(("Raw TOML loaded into draft".into(), true));
+    panel_heading(ui, Page::Raw.label(), Page::Raw.description());
+    card(ui, |ui| {
+        section_heading(ui, "TOML SOURCE");
+        egui::ScrollArea::vertical()
+            .id_salt("raw-editor")
+            .max_height(310.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.raw_text)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(14),
+                );
+            });
+        ui.add_space(8.0);
+        if action_button(
+            ui,
+            Some("raw-load"),
+            "Load raw TOML into draft",
+            ButtonKind::Secondary,
+            true,
+        )
+        .clicked()
+        {
+            match Config::parse(&state.raw_text) {
+                Ok(cfg) => {
+                    state.draft = cfg;
+                    state.raw_text = state.draft_toml();
+                    state.status = Some(("Raw TOML loaded into draft".into(), true));
+                }
+                Err(e) => state.status = Some((format!("Raw TOML error: {e}"), false)),
             }
-            Err(e) => state.status = Some((format!("Raw TOML error: {e}"), false)),
         }
-    }
+    });
 }
 
 fn perform_confirm(state: &mut UiState, action: Confirm, actions: &mut Vec<UiAction>) {
@@ -1856,10 +2703,43 @@ fn trace(name: &str, rect: egui::Rect) {
     }
 }
 
-fn traced_button(ui: &mut egui::Ui, name: &str, enabled: bool, text: &str) -> bool {
-    let resp = ui.add_enabled(enabled, egui::Button::new(text));
-    trace(name, resp.rect);
-    resp.clicked()
+fn nav_button(ui: &mut Ui, page: Page, selected: bool, name: &str) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            COL_SURFACE0
+        } else if response.hovered() {
+            COL_CARD
+        } else {
+            Color32::TRANSPARENT
+        };
+        let painter = ui.painter();
+        if fill != Color32::TRANSPARENT {
+            painter.rect_filled(rect, 8.0, fill);
+        }
+        if selected {
+            let bar = Rect::from_min_size(
+                Pos2::new(rect.left(), rect.top() + 8.0),
+                Vec2::new(3.0, rect.height() - 16.0),
+            );
+            painter.rect_filled(bar, 1.5, COL_ACCENT);
+        }
+        let color = if selected || response.hovered() {
+            COL_TEXT
+        } else {
+            COL_SUBTEXT
+        };
+        painter.text(
+            Pos2::new(rect.left() + 16.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            page.label(),
+            FontId::new(14.0, FontFamily::Proportional),
+            color,
+        );
+    }
+    trace(name, rect);
+    response
 }
 
 fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
@@ -1870,158 +2750,270 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
     }
     state.last_page = state.page;
 
-    egui::SidePanel::left("nav")
-        .exact_width(170.0)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.add_space(10.0);
-            ui.heading("Touchpad Toolkit");
-            ui.label("Settings");
-            ui.add_space(10.0);
-            for (p, name, label) in [
-                (Page::Device, "nav-device", "Device & Pad"),
-                (Page::Engine, "nav-engine", "Engine"),
-                (Page::Bindings, "nav-bindings", "Bindings"),
-                (Page::Sequences, "nav-sequences", "Sequences"),
-                (Page::Axes, "nav-axes", "Axes"),
-                (Page::Docks, "nav-docks", "Docks"),
-                (Page::Theme, "nav-theme", "HUD Theme"),
-                (Page::Raw, "nav-raw", "Raw TOML"),
-            ] {
-                let resp = ui.selectable_label(state.page == p, label);
-                trace(name, resp.rect);
-                if resp.clicked() {
-                    state.page = p;
-                }
-            }
-            ui.add_space(12.0);
-            ui.label(format!("Config:\n{}", state.path.display()));
-        });
-
     let draft_toml = state.draft_toml();
     let draft_valid = Config::parse(&draft_toml);
     let dirty = draft_toml != state.saved_toml;
     let apply_enabled = state.apply_enabled();
     let valid = draft_valid.is_ok();
 
-    egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let pill = if dirty {
-                "Unsaved changes"
-            } else if apply_enabled {
-                "Saved, not applied"
-            } else {
-                "No unsaved changes"
-            };
-            ui.label(
-                egui::RichText::new(pill)
-                    .strong()
-                    .color(if dirty || apply_enabled {
-                        Color32::from_rgb(0xf9, 0xe2, 0xaf)
-                    } else {
-                        Color32::from_rgb(0xa6, 0xe3, 0xa1)
-                    }),
-            );
-            if let Some((msg, ok)) = &state.status {
-                ui.separator();
-                ui.label(egui::RichText::new(msg).color(if *ok {
-                    Color32::from_rgb(0xa6, 0xe3, 0xa1)
+    // Full-width sticky footer below both sidebar and content.
+    egui::TopBottomPanel::bottom("footer")
+        .exact_height(FOOTER_H)
+        .frame(
+            egui::Frame::none()
+                .fill(COL_MANTLE)
+                .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
+                .inner_margin(Margin::symmetric(16.0, 8.0)),
+        )
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let pill_color = if dirty || apply_enabled {
+                    COL_YELLOW
                 } else {
-                    Color32::from_rgb(0xf3, 0x8b, 0xa8)
-                }));
-            } else if let Err(e) = &draft_valid {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(format!("Invalid: {e}"))
-                        .color(Color32::from_rgb(0xf3, 0x8b, 0xa8)),
-                );
-            }
-        });
-        ui.horizontal(|ui| {
-            let save_apply = ui.add_enabled(
-                valid,
-                egui::Button::new("Save & Apply").fill(Color32::from_rgb(0x89, 0xb4, 0xfa)),
-            );
-            trace("save-apply", save_apply.rect);
-            if save_apply.clicked() {
-                match state.save_and_apply() {
-                    Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
-                    Err(e) => state.status = Some((e, false)),
-                }
-            }
-            let apply_resp = ui.add_enabled(valid && apply_enabled, egui::Button::new("Apply"));
-            trace("apply", apply_resp.rect);
-            if apply_resp.clicked() {
-                match state.apply_draft() {
-                    Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
-                    Err(e) => state.status = Some((e, false)),
-                }
-            }
-            if traced_button(ui, "close", true, "Close") {
-                state.confirm = if state.dirty() {
-                    Some(Confirm::Close)
-                } else {
-                    state.close = true;
-                    None
+                    COL_GREEN
                 };
-            }
-            if traced_button(ui, "reload", true, "Reload from file") {
-                if state.dirty() {
-                    state.confirm = Some(Confirm::Reload);
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 4.0, pill_color);
+                let pill = if dirty {
+                    "Unsaved changes"
+                } else if apply_enabled {
+                    "Saved, not applied"
                 } else {
-                    state.do_reload();
-                }
-            }
-            if traced_button(ui, "reset", true, "Reset defaults") {
-                if state.dirty() {
-                    state.confirm = Some(Confirm::Reset);
-                } else {
-                    state.do_reset();
-                }
-            }
-            let auto_resp = ui.checkbox(&mut state.auto_save, "Auto save");
-            trace("auto-save", auto_resp.rect);
-        });
-    });
-
-    egui::CentralPanel::default().show(ctx, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| match state.page {
-                Page::Device => page_device(ui, state),
-                Page::Engine => page_engine(ui, state),
-                Page::Bindings => page_bindings(ui, state),
-                Page::Sequences => page_sequences(ui, state),
-                Page::Axes => page_axes(ui, state),
-                Page::Docks => page_docks(ui, state),
-                Page::Theme => page_theme(ui, state),
-                Page::Raw => page_raw(ui, state),
-            });
-    });
-
-    if let Some(confirm) = state.confirm {
-        egui::Window::new("Unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label("You have unsaved changes to the configuration.");
-                ui.horizontal(|ui| {
-                    if traced_button(ui, "keep-editing", true, "Keep editing") {
-                        state.confirm = None;
-                    }
-                    let label = match confirm {
-                        Confirm::Reload => "Discard and reload",
-                        Confirm::Reset => "Discard and reset",
-                        Confirm::Close => "Discard and close",
+                    "No unsaved changes"
+                };
+                ui.label(RichText::new(pill).size(12.0).color(pill_color));
+                if let Some((msg, ok)) = &state.status {
+                    ui.label(RichText::new("•").size(11.0).color(COL_OVERLAY));
+                    let color = if *ok {
+                        if msg.contains("not applied") || msg.contains("loaded") {
+                            COL_YELLOW
+                        } else {
+                            COL_GREEN
+                        }
+                    } else {
+                        COL_RED
                     };
-                    if traced_button(ui, "confirm", true, label) {
-                        perform_confirm(state, confirm, &mut actions);
-                    }
-                });
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(msg).size(12.0).color(color))
+                            .truncate()
+                            .sense(Sense::hover()),
+                    );
+                    response.on_hover_text(msg);
+                } else if let Err(e) = &draft_valid {
+                    ui.label(RichText::new("•").size(11.0).color(COL_OVERLAY));
+                    let text = format!("Invalid: {e}");
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(&text).size(12.0).color(COL_RED))
+                            .truncate()
+                            .sense(Sense::hover()),
+                    );
+                    response.on_hover_text(text);
+                }
             });
-    }
+            ui.add_space(2.0);
+            if let Some(confirm) = state.confirm {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(confirm.prompt()).size(13.0).color(COL_YELLOW));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if action_button(
+                            ui,
+                            Some("confirm"),
+                            confirm.confirm_label(),
+                            ButtonKind::Danger,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            perform_confirm(state, confirm, &mut actions);
+                        }
+                        if action_button(
+                            ui,
+                            Some("keep-editing"),
+                            "Keep editing",
+                            ButtonKind::Secondary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            state.confirm = None;
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if action_button(
+                            ui,
+                            Some("save-apply"),
+                            "Save & Apply",
+                            ButtonKind::Primary,
+                            valid,
+                        )
+                        .clicked()
+                        {
+                            match state.save_and_apply() {
+                                Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
+                                Err(e) => state.status = Some((e, false)),
+                            }
+                        }
+                        if action_button(
+                            ui,
+                            Some("apply"),
+                            "Apply",
+                            ButtonKind::Secondary,
+                            valid && apply_enabled,
+                        )
+                        .clicked()
+                        {
+                            match state.apply_draft() {
+                                Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
+                                Err(e) => state.status = Some((e, false)),
+                            }
+                        }
+                        if action_button(ui, Some("close"), "Close", ButtonKind::Ghost, true)
+                            .clicked()
+                        {
+                            state.confirm = if state.dirty() {
+                                Some(Confirm::Close)
+                            } else {
+                                state.close = true;
+                                None
+                            };
+                        }
+                        if action_button(
+                            ui,
+                            Some("reload"),
+                            "Reload from file",
+                            ButtonKind::Ghost,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if state.dirty() {
+                                state.confirm = Some(Confirm::Reload);
+                            } else {
+                                state.do_reload();
+                            }
+                        }
+                        if action_button(
+                            ui,
+                            Some("reset"),
+                            "Reset defaults",
+                            ButtonKind::Ghost,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if state.dirty() {
+                                state.confirm = Some(Confirm::Reset);
+                            } else {
+                                state.do_reset();
+                            }
+                        }
+                        let auto_switch = toggle_switch(ui, Some("auto-save"), &mut state.auto_save);
+                        let auto_label = ui.add(
+                            egui::Label::new(
+                                RichText::new("Auto save").size(12.5).color(if state.auto_save {
+                                    COL_TEXT
+                                } else {
+                                    COL_SUBTEXT
+                                }),
+                            )
+                            .sense(Sense::click()),
+                        );
+                        if auto_label.clicked() {
+                            state.auto_save = !state.auto_save;
+                        }
+                        let _ = auto_switch.on_hover_text(
+                            "Automatically save valid edits without applying them to the running session.",
+                        );
+                    });
+                });
+            }
+        });
+
+    egui::SidePanel::left("nav")
+        .resizable(false)
+        .exact_width(SIDEBAR_W)
+        .frame(
+            egui::Frame::none()
+                .fill(COL_MANTLE)
+                .inner_margin(Margin::symmetric(16.0, 16.0)),
+        )
+        .show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Touchpad").size(20.0).color(COL_TEXT));
+            ui.label(RichText::new("Toolkit").size(20.0).color(COL_ACCENT));
+            ui.add_space(2.0);
+            ui.label(RichText::new("Settings").size(11.5).color(COL_SUBTEXT));
+            ui.add_space(22.0);
+            for (page, name) in [
+                (Page::Device, "nav-device"),
+                (Page::Engine, "nav-engine"),
+                (Page::Bindings, "nav-bindings"),
+                (Page::Sequences, "nav-sequences"),
+                (Page::Axes, "nav-axes"),
+                (Page::Docks, "nav-docks"),
+                (Page::Theme, "nav-theme"),
+            ] {
+                let response = nav_button(ui, page, state.page == page, name);
+                if response.clicked() {
+                    state.page = page;
+                    state.confirm = None;
+                }
+                ui.add_space(4.0);
+            }
+            ui.with_layout(Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.add_space(4.0);
+                let file = state
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("config.toml");
+                let caption = ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("X11 · {file}"))
+                            .size(11.0)
+                            .color(COL_OVERLAY),
+                    )
+                    .truncate()
+                    .sense(Sense::hover()),
+                );
+                caption.on_hover_text(state.path.display().to_string());
+                ui.add_space(8.0);
+                let raw = nav_button(ui, Page::Raw, state.page == Page::Raw, "nav-raw");
+                if raw.clicked() {
+                    state.page = Page::Raw;
+                    state.confirm = None;
+                }
+            });
+        });
+
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::none()
+                .fill(COL_BASE)
+                .inner_margin(Margin::symmetric(22.0, 18.0)),
+        )
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("config_panel", state.page.slug()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| match state.page {
+                    Page::Device => page_device(ui, state),
+                    Page::Engine => page_engine(ui, state),
+                    Page::Bindings => page_bindings(ui, state),
+                    Page::Sequences => page_sequences(ui, state),
+                    Page::Axes => page_axes(ui, state),
+                    Page::Docks => page_docks(ui, state),
+                    Page::Theme => page_theme(ui, state),
+                    Page::Raw => page_raw(ui, state),
+                });
+        });
 
     // Auto-save valid, dirty drafts without applying them to the running session.
     state.auto_save_if_enabled();
@@ -2031,6 +3023,18 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_style_uses_catppuccin_mocha_with_lavender_accent() {
+        let style = ui_style();
+        assert_eq!(style.visuals.panel_fill, COL_BASE);
+        assert_eq!(style.visuals.extreme_bg_color, COL_CRUST);
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, COL_SURFACE0);
+        assert_eq!(style.visuals.widgets.active.bg_fill, COL_ACCENT);
+        assert_eq!(style.visuals.selection.bg_fill, COL_ACCENT);
+        assert_eq!(COL_ACCENT.to_array(), [0xb4, 0xbe, 0xfe, 0xff]);
+        assert_eq!(style.spacing.combo_width, 120.0);
+    }
 
     #[test]
     fn keysym_mapping_covers_text_and_navigation() {
@@ -2208,7 +3212,7 @@ mod tests {
     }
 
     fn raw_input(events: Vec<EguiEvent>, time: f64) -> RawInput {
-        let size = Vec2::new(820.0, 640.0);
+        let size = Vec2::new(820.0, 1200.0);
         RawInput {
             viewport_id: ViewportId::ROOT,
             viewports: std::iter::once((
@@ -2301,7 +3305,7 @@ mod tests {
         fs::write(&path, cfg.to_toml_string().unwrap()).unwrap();
         let mut st = UiState::new(&path, &cfg);
         let ctx = Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
+        apply_ui_theme(&ctx);
         let mut t = 0.0f64;
         let _ = frame(&ctx, &mut st, vec![], t);
 
@@ -2403,7 +3407,7 @@ mod tests {
         fs::write(&path, cfg.to_toml_string().unwrap()).unwrap();
         let mut st = UiState::new(&path, &cfg);
         let ctx = Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
+        apply_ui_theme(&ctx);
         let mut t = 0.0f64;
         let _ = frame(&ctx, &mut st, vec![], t);
 
