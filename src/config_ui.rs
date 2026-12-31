@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align2, Color32, Context, Event as EguiEvent, FontFamily, FontId, FullOutput, Key, Layout,
+    Align2, Color32, Context, Event as EguiEvent, FontFamily, FontId, FullOutput, Id, Key, Layout,
     Margin, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Response, RichText,
     Sense, Stroke, TextStyle, Ui, Vec2, ViewportId,
 };
@@ -20,11 +21,13 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::{CURRENT_TIME, NONE};
 
 use crate::config::{Axis, AxisKind, AxisMode, Binding, Config, Dock, DockItem, Sequence, Trigger};
 use crate::gesture::{Direction, GateConstraint, Gesture, GestureKind, PinchMotion, parse_gesture};
 use crate::gl::egl::EglContext;
 use crate::hud::painter::{EguiPainter, parse_hex_color};
+use crate::xim::{KeyInput, XimClient};
 use crate::zones::Zone;
 
 const TITLE: &str = "Touchpad Toolkit Settings";
@@ -42,7 +45,6 @@ const COL_MANTLE: Color32 = Color32::from_rgb(0x18, 0x18, 0x25);
 const COL_CARD: Color32 = Color32::from_rgb(0x24, 0x27, 0x3a);
 const COL_SURFACE0: Color32 = Color32::from_rgb(0x31, 0x32, 0x44);
 const COL_SURFACE1: Color32 = Color32::from_rgb(0x45, 0x47, 0x5a);
-const COL_OVERLAY: Color32 = Color32::from_rgb(0x6c, 0x70, 0x86);
 const COL_TEXT: Color32 = Color32::from_rgb(0xcd, 0xd6, 0xf4);
 const COL_SUBTEXT: Color32 = Color32::from_rgb(0xa6, 0xad, 0xc8);
 const COL_ACCENT: Color32 = Color32::from_rgb(0xb4, 0xbe, 0xfe);
@@ -165,6 +167,7 @@ struct UiState {
     auto_save: bool,
     status: Option<(String, bool)>,
     confirm: Option<Confirm>,
+    focus_text: Option<Id>,
     close: bool,
     request_close: bool,
 }
@@ -185,6 +188,7 @@ impl UiState {
             auto_save: false,
             status: None,
             confirm: None,
+            focus_text: None,
             close: false,
             request_close: false,
         }
@@ -431,6 +435,8 @@ impl Keymap {
 fn keysym_to_char(keysym: u32) -> Option<char> {
     if (0x20..=0x7e).contains(&keysym) || (0xa0..=0xff).contains(&keysym) {
         char::from_u32(keysym)
+    } else if (0x0100_0000..=0x0110_ffff).contains(&keysym) {
+        char::from_u32(keysym & 0x00ff_ffff)
     } else {
         None
     }
@@ -461,6 +467,19 @@ fn keysym_to_egui_key(keysym: u32) -> Option<Key> {
             };
             Key::from_name(&text)
         }
+    }
+}
+
+fn modifiers_from_xlib_state(state: u32) -> Modifiers {
+    let shift = state & (1 << 0) != 0;
+    let ctrl = state & (1 << 2) != 0;
+    let alt = state & (1 << 3) != 0;
+    Modifiers {
+        alt,
+        ctrl,
+        shift,
+        mac_cmd: false,
+        command: ctrl,
     }
 }
 
@@ -524,7 +543,7 @@ struct UiWindow {
 }
 
 impl UiWindow {
-    fn open() -> Result<Self, String> {
+    fn open(use_xlib_keys: bool) -> Result<Self, String> {
         let (conn, screen_num) = RustConnection::connect(None).map_err(conn_err)?;
         let screen = conn
             .setup()
@@ -550,25 +569,25 @@ impl UiWindow {
         .check()
         .map_err(conn_err)?;
         let window = conn.generate_id().map_err(conn_err)?;
+        let mut event_mask = EventMask::EXPOSURE
+            | EventMask::STRUCTURE_NOTIFY
+            | EventMask::BUTTON_PRESS
+            | EventMask::BUTTON_RELEASE
+            | EventMask::POINTER_MOTION
+            | EventMask::ENTER_WINDOW
+            | EventMask::LEAVE_WINDOW
+            | EventMask::FOCUS_CHANGE
+            | EventMask::PROPERTY_CHANGE
+            | EventMask::VISIBILITY_CHANGE;
+        if !use_xlib_keys {
+            event_mask |= EventMask::KEY_PRESS | EventMask::KEY_RELEASE;
+        }
         let aux = CreateWindowAux::new()
             .background_pixel(0x1e1e2e)
             .border_pixel(0)
             .override_redirect(0u32)
             .colormap(colormap)
-            .event_mask(
-                EventMask::EXPOSURE
-                    | EventMask::STRUCTURE_NOTIFY
-                    | EventMask::KEY_PRESS
-                    | EventMask::KEY_RELEASE
-                    | EventMask::BUTTON_PRESS
-                    | EventMask::BUTTON_RELEASE
-                    | EventMask::POINTER_MOTION
-                    | EventMask::ENTER_WINDOW
-                    | EventMask::LEAVE_WINDOW
-                    | EventMask::FOCUS_CHANGE
-                    | EventMask::PROPERTY_CHANGE
-                    | EventMask::VISIBILITY_CHANGE,
-            );
+            .event_mask(event_mask);
         conn.create_window(
             depth,
             window,
@@ -724,12 +743,31 @@ pub struct ConfigUi {
     height: u16,
     start: Instant,
     force_redraw: bool,
+    repaint_at: Option<Instant>,
+    xim: Option<XimClient>,
+    clipboard_atom: xproto::Atom,
+    utf8_atom: xproto::Atom,
+    targets_atom: xproto::Atom,
+    text_atom: xproto::Atom,
+    paste_property: xproto::Atom,
+    clipboard_text: String,
+    paste_pending: bool,
     state: UiState,
 }
 
 impl ConfigUi {
     pub fn open(config_path: &Path, active_config: &Config) -> Result<Self, String> {
-        let window = UiWindow::open()?;
+        let mut xim = XimClient::open();
+        let window = UiWindow::open(xim.is_some())?;
+        if let Some(client) = xim.as_mut() {
+            client.attach(window.window);
+            client.set_focus(true);
+        }
+        let clipboard_atom = intern_atom(&window.conn, b"CLIPBOARD")?;
+        let utf8_atom = intern_atom(&window.conn, b"UTF8_STRING")?;
+        let targets_atom = intern_atom(&window.conn, b"TARGETS")?;
+        let text_atom = intern_atom(&window.conn, b"TEXT")?;
+        let paste_property = intern_atom(&window.conn, b"_TOUCHPAD_TOOLKIT_PASTE")?;
         let egl = EglContext::new(window.window, window.visual_id, false)?;
         // Software GL is test-only, same opt-in as the HUD.
         let ptr = egl.proc_address("glGetString");
@@ -786,12 +824,29 @@ impl ConfigUi {
             height: DEFAULT_H,
             start: Instant::now(),
             force_redraw: true,
+            repaint_at: None,
+            xim,
+            clipboard_atom,
+            utf8_atom,
+            targets_atom,
+            text_atom,
+            paste_property,
+            clipboard_text: String::new(),
+            paste_pending: false,
             state,
         })
     }
 
-    pub fn raw_fd(&self) -> RawFd {
-        self.window.raw_fd()
+    pub fn raw_fds(&self) -> Vec<RawFd> {
+        let mut fds = vec![self.window.raw_fd()];
+        if let Some(xim) = &self.xim {
+            fds.push(xim.fd());
+        }
+        fds
+    }
+
+    pub fn next_repaint_deadline(&self) -> Option<Instant> {
+        self.repaint_at
     }
     pub fn window_id(&self) -> u32 {
         self.window.window
@@ -803,7 +858,214 @@ impl ConfigUi {
         self.focused
     }
 
+    fn pump_xlib_keys(&mut self) {
+        let keys: Vec<KeyInput> = match self.xim.as_mut() {
+            Some(xim) => xim.drain_keys(),
+            None => return,
+        };
+        for key in keys {
+            self.process_key_input(key);
+        }
+    }
+
+    fn process_key_input(&mut self, key: KeyInput) {
+        let modifiers = modifiers_from_xlib_state(key.state);
+        self.modifiers = modifiers;
+        if key.press && modifiers.ctrl && !modifiers.alt {
+            let upper = key.keysym;
+            let lower = if (0x41..=0x5a).contains(&upper) {
+                upper + 0x20
+            } else {
+                upper
+            };
+            match lower {
+                0x63 => {
+                    self.events.push(EguiEvent::Copy);
+                    self.force_redraw = true;
+                    return;
+                }
+                0x78 => {
+                    self.events.push(EguiEvent::Cut);
+                    self.force_redraw = true;
+                    return;
+                }
+                0x76 => {
+                    self.request_clipboard_paste();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(egui_key) = keysym_to_egui_key(key.keysym) {
+            self.events.push(EguiEvent::Key {
+                key: egui_key,
+                physical_key: None,
+                pressed: key.press,
+                repeat: false,
+                modifiers,
+            });
+        }
+        if key.press && !modifiers.ctrl && !modifiers.alt && !modifiers.command {
+            let text = if !key.text.is_empty() {
+                key.text
+            } else {
+                keysym_to_char(key.keysym)
+                    .map(String::from)
+                    .unwrap_or_default()
+            };
+            let filtered: String = text
+                .chars()
+                .filter(|ch| !ch.is_control() || *ch == '\n')
+                .collect();
+            if !filtered.is_empty() && filtered.chars().any(|ch| !ch.is_control()) {
+                self.events.push(EguiEvent::Text(filtered));
+            }
+        }
+        self.force_redraw = true;
+    }
+
+    fn request_clipboard_paste(&mut self) {
+        let owner = self
+            .window
+            .conn
+            .get_selection_owner(self.clipboard_atom)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|reply| reply.owner)
+            .unwrap_or(NONE);
+        if owner == self.window.window {
+            if !self.clipboard_text.is_empty() {
+                self.events
+                    .push(EguiEvent::Paste(self.clipboard_text.clone()));
+                self.force_redraw = true;
+            }
+            return;
+        }
+        if owner == NONE {
+            return;
+        }
+        self.paste_pending = true;
+        let _ = self.window.conn.convert_selection(
+            self.window.window,
+            self.clipboard_atom,
+            self.utf8_atom,
+            self.paste_property,
+            CURRENT_TIME,
+        );
+        let _ = self.window.conn.flush();
+    }
+
+    fn publish_clipboard(&mut self, text: String) {
+        self.clipboard_text = text;
+        let _ = self.window.conn.set_selection_owner(
+            self.window.window,
+            self.clipboard_atom,
+            CURRENT_TIME,
+        );
+        let _ = self.window.conn.flush();
+    }
+
+    fn handle_selection_request(&mut self, event: &xproto::SelectionRequestEvent) {
+        let property = if event.property == NONE {
+            event.target
+        } else {
+            event.property
+        };
+        let string_atom: xproto::Atom = xproto::AtomEnum::STRING.into();
+        let mut served = false;
+        if property != NONE {
+            if event.target == self.targets_atom {
+                let targets = [
+                    self.targets_atom,
+                    self.utf8_atom,
+                    string_atom,
+                    self.text_atom,
+                ];
+                served = self
+                    .window
+                    .conn
+                    .change_property32(
+                        PropMode::REPLACE,
+                        event.requestor,
+                        property,
+                        xproto::AtomEnum::ATOM,
+                        &targets,
+                    )
+                    .is_ok();
+            } else if event.target == self.utf8_atom
+                || event.target == self.text_atom
+                || event.target == string_atom
+            {
+                let type_ = if event.target == self.utf8_atom {
+                    self.utf8_atom
+                } else {
+                    string_atom
+                };
+                served = self
+                    .window
+                    .conn
+                    .change_property8(
+                        PropMode::REPLACE,
+                        event.requestor,
+                        property,
+                        type_,
+                        self.clipboard_text.as_bytes(),
+                    )
+                    .is_ok();
+            }
+        }
+        let notify = xproto::SelectionNotifyEvent {
+            response_type: 31,
+            sequence: 0,
+            time: event.time,
+            requestor: event.requestor,
+            selection: event.selection,
+            target: event.target,
+            property: if served { property } else { NONE },
+        };
+        let _ = self
+            .window
+            .conn
+            .send_event(false, event.requestor, EventMask::NO_EVENT, notify);
+        let _ = self.window.conn.flush();
+    }
+
+    fn handle_selection_notify(&mut self, event: &xproto::SelectionNotifyEvent) {
+        if !self.paste_pending || event.requestor != self.window.window {
+            return;
+        }
+        self.paste_pending = false;
+        if event.property == NONE {
+            return;
+        }
+        let reply = self
+            .window
+            .conn
+            .get_property(
+                true,
+                self.window.window,
+                event.property,
+                xproto::AtomEnum::ANY,
+                0,
+                1 << 20,
+            )
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        if let Some(reply) = reply {
+            let mut data = reply.value;
+            while data.last() == Some(&0) {
+                data.pop();
+            }
+            if !data.is_empty() {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                self.events.push(EguiEvent::Paste(text));
+                self.force_redraw = true;
+            }
+        }
+    }
+
     fn pump_events(&mut self) {
+        self.pump_xlib_keys();
         while let Ok(Some(ev)) = self.window.conn.poll_for_event() {
             match ev {
                 Expose(e) if e.window == self.window.window => self.force_redraw = true,
@@ -825,10 +1087,16 @@ impl ConfigUi {
                 DestroyNotify(e) if e.window == self.window.window => self.state.close = true,
                 FocusIn(e) if e.event == self.window.window => {
                     self.focused = true;
+                    if let Some(xim) = self.xim.as_mut() {
+                        xim.set_focus(true);
+                    }
                     self.force_redraw = true;
                 }
                 FocusOut(e) if e.event == self.window.window => {
                     self.focused = false;
+                    if let Some(xim) = self.xim.as_mut() {
+                        xim.set_focus(false);
+                    }
                     self.force_redraw = true;
                 }
                 MotionNotify(e) if e.event == self.window.window => {
@@ -932,6 +1200,14 @@ impl ConfigUi {
                         });
                     }
                 }
+                SelectionRequest(e) if e.owner == self.window.window => {
+                    self.handle_selection_request(&e);
+                }
+                SelectionNotify(e)
+                    if e.requestor == self.window.window && e.selection == self.clipboard_atom =>
+                {
+                    self.handle_selection_notify(&e);
+                }
                 _ => {}
             }
         }
@@ -948,7 +1224,12 @@ impl ConfigUi {
         if self.state.close {
             return vec![UiAction::Close];
         }
-        if !self.force_redraw && self.events.is_empty() {
+        let due = self.force_redraw
+            || !self.events.is_empty()
+            || self
+                .repaint_at
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        if !due {
             return Vec::new();
         }
         if self.egl.make_current().is_err() {
@@ -964,11 +1245,17 @@ impl ConfigUi {
                 EguiEvent::PointerButton { pressed: false, .. }
                     | EguiEvent::Key { .. }
                     | EguiEvent::Text(_)
+                    | EguiEvent::Paste(_)
+                    | EguiEvent::Copy
+                    | EguiEvent::Cut
+                    | EguiEvent::Ime(_)
             )
         });
         let passes = if followup { 2 } else { 1 };
         let (w, h) = (f32::from(self.width), f32::from(self.height));
         let mut actions = Vec::new();
+        let mut repaint_delay = Duration::MAX;
+        let mut copied_text = String::new();
         for pass in 0..passes {
             let events = if pass == 0 {
                 std::mem::take(&mut self.events)
@@ -1006,8 +1293,16 @@ impl ConfigUi {
                 shapes,
                 textures_delta,
                 pixels_per_point,
+                viewport_output,
+                platform_output,
                 ..
             } = full;
+            if let Some(output) = viewport_output.get(&ViewportId::ROOT) {
+                repaint_delay = repaint_delay.min(output.repaint_delay);
+            }
+            if !platform_output.copied_text.is_empty() {
+                copied_text = platform_output.copied_text;
+            }
             let primitives = self.egui_ctx.tessellate(shapes, pixels_per_point);
             unsafe {
                 self.painter.paint(
@@ -1020,7 +1315,16 @@ impl ConfigUi {
             }
             let _ = self.egl.swap_buffers();
         }
+        if !copied_text.is_empty() {
+            self.publish_clipboard(copied_text);
+        }
         self.force_redraw = false;
+        self.repaint_at =
+            if repaint_delay == Duration::MAX || repaint_delay > Duration::from_secs(10) {
+                None
+            } else {
+                Some(Instant::now() + repaint_delay)
+            };
         if self.state.close {
             actions.push(UiAction::Close);
         }
@@ -1057,6 +1361,36 @@ enum ButtonKind {
 
 fn field_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(COL_SUBTEXT));
+}
+
+fn name_edit(
+    ui: &mut Ui,
+    id: Id,
+    value: &mut String,
+    desired_width: f32,
+    focus_text: &mut Option<Id>,
+) -> Response {
+    let take_focus = *focus_text == Some(id);
+    if take_focus {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let output = egui::TextEdit::singleline(value)
+        .id(id)
+        .desired_width(desired_width)
+        .show(ui);
+    if take_focus {
+        *focus_text = None;
+        let mut state = output.state;
+        let chars = value.chars().count();
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(chars),
+        )));
+        state.store(ui.ctx(), id);
+        output.response.request_focus();
+        ui.ctx().request_repaint();
+    }
+    output.response
 }
 
 fn panel_heading(ui: &mut Ui, title: &str, description: &str) {
@@ -1162,7 +1496,7 @@ fn paint_button(
             (
                 COL_SURFACE0,
                 Stroke::new(1.0_f32, COL_SURFACE1),
-                COL_OVERLAY,
+                COL_SUBTEXT,
             )
         } else {
             match kind {
@@ -1276,7 +1610,7 @@ fn toggle_switch(ui: &mut Ui, name: Option<&str>, checked: &mut bool) -> Respons
             Stroke::new(1.0_f32, COL_SURFACE1)
         };
         let knob = if !enabled {
-            COL_OVERLAY
+            COL_SUBTEXT
         } else if *checked {
             COL_CRUST
         } else {
@@ -1594,27 +1928,26 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
             ),
         );
         let active = state.active_zone.as_deref() == Some(name.as_str());
-        painter.rect_filled(
-            zr,
-            4.0,
-            Color32::from_rgba_unmultiplied(
-                COL_ACCENT.r(),
-                COL_ACCENT.g(),
-                COL_ACCENT.b(),
-                if active { 90 } else { 45 },
-            ),
-        );
+        let fill = if active {
+            COL_ACCENT
+        } else {
+            Color32::from_rgba_unmultiplied(COL_ACCENT.r(), COL_ACCENT.g(), COL_ACCENT.b(), 48)
+        };
+        painter.rect_filled(zr, 4.0, fill);
         painter.rect_stroke(
             zr,
             4.0,
-            Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, COL_ACCENT),
+            Stroke::new(
+                if active { 2.0_f32 } else { 1.0_f32 },
+                if active { COL_CRUST } else { COL_ACCENT },
+            ),
         );
         painter.text(
             zr.min + Vec2::new(4.0, 3.0),
             Align2::LEFT_TOP,
             name,
             egui::FontId::proportional(10.0),
-            COL_TEXT,
+            if active { COL_CRUST } else { COL_TEXT },
         );
         let body = ui.interact(
             zr.shrink2(Vec2::new(4.0, 4.0)),
@@ -1637,7 +1970,7 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
             Pos2::new(zr.max.x - 9.0, zr.max.y - 9.0),
             Vec2::new(9.0, 9.0),
         );
-        painter.rect_filled(handle, 2.0, COL_ACCENT);
+        painter.rect_filled(handle, 2.0, if active { COL_CRUST } else { COL_ACCENT });
         let hr = ui.interact(
             handle,
             ui.id().with(("zone-handle", name)),
@@ -1732,7 +2065,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         let resp = ui.selectable_label(
                             active,
                             RichText::new(name).size(13.0).color(if active {
-                                COL_TEXT
+                                COL_CRUST
                             } else {
                                 COL_SUBTEXT
                             }),
@@ -1760,9 +2093,12 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         let mut commit_rename = false;
                         ui.horizontal(|ui| {
                             field_label(ui, "Name");
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut state.rename_buf)
-                                    .desired_width(110.0),
+                            let resp = name_edit(
+                                ui,
+                                Id::new("zone-rename"),
+                                &mut state.rename_buf,
+                                110.0,
+                                &mut state.focus_text,
                             );
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                 commit_rename = true;
@@ -1858,6 +2194,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                     );
                     state.rename_buf = name.clone();
                     state.active_zone = Some(name);
+                    state.focus_text = Some(Id::new("zone-rename"));
                 }
             });
         });
@@ -1981,6 +2318,7 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
         .inner;
     ui.add_space(8.0);
     let zones = zone_options(&state.draft.zones);
+    let focus_text = &mut state.focus_text;
     let mut remove: Option<usize> = None;
     for (i, b) in state.draft.bindings.iter_mut().enumerate() {
         card(ui, |ui| {
@@ -1993,7 +2331,13 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
                 );
                 ui.add_space(4.0);
                 field_label(ui, "Name");
-                ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(150.0));
+                name_edit(
+                    ui,
+                    Id::new(("binding-name", i)),
+                    &mut b.name,
+                    150.0,
+                    focus_text,
+                );
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     if compact_button(
                         ui,
@@ -2027,6 +2371,7 @@ fn page_bindings(ui: &mut egui::Ui, state: &mut UiState) {
             },
             command: "true".into(),
         });
+        state.focus_text = Some(Id::new(("binding-name", n - 1)));
     }
 }
 
@@ -2049,6 +2394,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
         .inner;
     ui.add_space(8.0);
     let zones = zone_options(&state.draft.zones);
+    let focus_text = &mut state.focus_text;
     let mut remove_seq: Option<usize> = None;
     for (i, sq) in state.draft.sequences.iter_mut().enumerate() {
         card(ui, |ui| {
@@ -2061,7 +2407,13 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
                 );
                 ui.add_space(4.0);
                 field_label(ui, "Name");
-                ui.add(egui::TextEdit::singleline(&mut sq.name).desired_width(130.0));
+                name_edit(
+                    ui,
+                    Id::new(("sequence-name", i)),
+                    &mut sq.name,
+                    130.0,
+                    focus_text,
+                );
                 field_label(ui, "Window");
                 ui.add(
                     egui::DragValue::new(&mut sq.window_ms)
@@ -2168,6 +2520,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
             ],
             command: "true".into(),
         });
+        state.focus_text = Some(Id::new(("sequence-name", n - 1)));
     }
 }
 
@@ -2202,6 +2555,7 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
         })
         .inner;
     ui.add_space(8.0);
+    let focus_text = &mut state.focus_text;
     let mut remove: Option<usize> = None;
     for (i, a) in state.draft.axes.iter_mut().enumerate() {
         let generic_label = format!("Axis {}", i + 1);
@@ -2219,7 +2573,13 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                 ui.label(RichText::new(title).size(14.5).strong().color(COL_TEXT));
                 ui.add_space(4.0);
                 field_label(ui, "Name");
-                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(110.0));
+                name_edit(
+                    ui,
+                    Id::new(("axis-name", i)),
+                    &mut a.name,
+                    110.0,
+                    focus_text,
+                );
                 field_label(ui, "Zone");
                 required_zone_combo(ui, &format!("axis-{i}-zone"), &mut a.zone, &zones);
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2299,12 +2659,15 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
             overlay: true,
             command: "true".into(),
         });
+        let idx = state.draft.axes.len() - 1;
+        state.focus_text = Some(Id::new(("axis-name", idx)));
     }
 }
 
 fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
     panel_heading(ui, Page::Docks.label(), Page::Docks.description());
     let zones = zone_options(&state.draft.zones);
+    let focus_text = &mut state.focus_text;
     let add_clicked = ui
         .horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2333,7 +2696,13 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                 );
                 ui.add_space(4.0);
                 field_label(ui, "Name");
-                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(120.0));
+                name_edit(
+                    ui,
+                    Id::new(("dock-name", i)),
+                    &mut d.name,
+                    120.0,
+                    focus_text,
+                );
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     if compact_button(
                         ui,
@@ -2396,7 +2765,13 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                         });
                         ui.horizontal(|ui| {
                             field_label(ui, "Label");
-                            ui.add(egui::TextEdit::singleline(&mut it.label).desired_width(140.0));
+                            name_edit(
+                                ui,
+                                Id::new(("dock-item-label", i, j)),
+                                &mut it.label,
+                                140.0,
+                                focus_text,
+                            );
                             field_label(ui, "Command");
                             let width = (ui.available_width() - 4.0).max(100.0);
                             ui.add(
@@ -2421,10 +2796,12 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                 )
                 .clicked()
             {
+                let j = d.items.len();
                 d.items.push(DockItem {
-                    label: format!("Item {}", d.items.len() + 1),
+                    label: format!("Item {}", j + 1),
                     command: "true".into(),
                 });
+                *focus_text = Some(Id::new(("dock-item-label", i, j)));
             }
         });
     }
@@ -2443,6 +2820,8 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                 command: "true".into(),
             }],
         });
+        let idx = state.draft.docks.len() - 1;
+        state.focus_text = Some(Id::new(("dock-name", idx)));
     }
 }
 
@@ -2811,7 +3190,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                 };
                 ui.label(RichText::new(pill).size(12.0).color(pill_color));
                 if let Some((msg, ok)) = &state.status {
-                    ui.label(RichText::new("•").size(11.0).color(COL_OVERLAY));
+                    ui.label(RichText::new("•").size(11.0).color(COL_SUBTEXT));
                     let color = if *ok {
                         if msg.contains("not applied") || msg.contains("loaded") {
                             COL_YELLOW
@@ -2828,7 +3207,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                     );
                     response.on_hover_text(msg);
                 } else if let Err(e) = &draft_valid {
-                    ui.label(RichText::new("•").size(11.0).color(COL_OVERLAY));
+                    ui.label(RichText::new("•").size(11.0).color(COL_SUBTEXT));
                     let text = format!("Invalid: {e}");
                     let response = ui.add(
                         egui::Label::new(RichText::new(&text).size(12.0).color(COL_RED))
@@ -3004,7 +3383,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                     egui::Label::new(
                         RichText::new(format!("X11 · {file}"))
                             .size(11.0)
-                            .color(COL_OVERLAY),
+                            .color(COL_SUBTEXT),
                     )
                     .truncate()
                     .sense(Sense::hover()),
@@ -3079,6 +3458,45 @@ mod tests {
             Some("volume".into()),
             "stale generic Axis N label migrates to the axis name"
         );
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+        fn channel(v: u8) -> f32 {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let lum = |c: Color32| {
+            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+        };
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn xlib_keysym_unicode_and_modifier_mapping() {
+        assert_eq!(keysym_to_char(0x0100_00e9), Some('é'));
+        assert_eq!(keysym_to_char(0x0100_3042), Some('あ'));
+        assert_eq!(keysym_to_char(0xff0d), None);
+        let mods = modifiers_from_xlib_state((1 << 0) | (1 << 2));
+        assert!(mods.shift && mods.ctrl && mods.command && !mods.alt);
+        let none = modifiers_from_xlib_state(0);
+        assert!(!none.shift && !none.ctrl && !none.command && !none.alt);
+    }
+
+    #[test]
+    fn palette_text_contrast_is_readable_on_surfaces_and_accents() {
+        assert!(contrast_ratio(COL_TEXT, COL_BASE) >= 7.0);
+        assert!(contrast_ratio(COL_SUBTEXT, COL_CARD) >= 4.5);
+        assert!(contrast_ratio(COL_SUBTEXT, COL_SURFACE0) >= 4.5);
+        // Lavender accent backgrounds require dark text; light text has poor contrast.
+        assert!(contrast_ratio(COL_ACCENT, COL_CRUST) >= 7.0);
+        assert!(contrast_ratio(COL_ACCENT, COL_TEXT) < 3.0);
+        // Red danger fills likewise use dark text.
+        assert!(contrast_ratio(COL_RED, COL_CRUST) >= 5.0);
     }
 
     #[test]
@@ -3194,7 +3612,14 @@ mod tests {
         let z = &cfg.zones["edge-top"];
         assert_eq!(z.name, "edge-top");
         assert_eq!(cfg.docks[0].zone, "edge-top");
-        assert_eq!(cfg.axes[0].zone, "edge-top");
+        assert_eq!(
+            cfg.axes
+                .iter()
+                .find(|a| a.name == "a")
+                .expect("test axis")
+                .zone,
+            "edge-top"
+        );
         assert_eq!(cfg.sequences[0].steps[0].zone.as_deref(), Some("edge-top"));
         assert_eq!(
             cfg.sequences[0].steps[1].gate.as_ref().unwrap().zone,

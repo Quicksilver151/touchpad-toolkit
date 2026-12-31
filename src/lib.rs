@@ -15,4 +15,5 @@ pub mod session;
 pub mod trace;
 pub mod tray;
 pub mod tray_font;
+pub mod xim;
 pub mod zones;

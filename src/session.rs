@@ -449,10 +449,30 @@ pub fn run_daemon(
                 .filter_map(|r| r.engine.next_deadline_ms())
                 .min()
         };
-        let timeout = match next_deadline {
-            Some(deadline) if deadline <= now => 0,
-            Some(deadline) => (deadline - now).min(i32::MAX as u64) as i32,
-            None => -1,
+        let engine_timeout = match next_deadline {
+            Some(deadline) if deadline <= now => Some(0),
+            Some(deadline) => Some((deadline - now).min(i32::MAX as u64) as i32),
+            None => None,
+        };
+        let ui_timeout = config_ui
+            .as_ref()
+            .and_then(|ui| ui.next_repaint_deadline())
+            .map(|deadline| {
+                let now_instant = Instant::now();
+                if deadline <= now_instant {
+                    0
+                } else {
+                    deadline
+                        .saturating_duration_since(now_instant)
+                        .as_millis()
+                        .min(i32::MAX as u128) as i32
+                }
+            });
+        let timeout = match (engine_timeout, ui_timeout) {
+            (Some(engine), Some(ui)) => engine.min(ui),
+            (Some(engine), None) => engine,
+            (None, Some(ui)) => ui,
+            (None, None) => -1,
         };
         let mut pfds: Vec<libc::pollfd> = runtimes
             .iter()
@@ -486,11 +506,13 @@ pub fn run_daemon(
             pfds.len() - 1
         });
         if let Some(ui) = config_ui.as_ref() {
-            pfds.push(libc::pollfd {
-                fd: ui.raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            });
+            for fd in ui.raw_fds() {
+                pfds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
         }
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
         if rc < 0 {
@@ -500,130 +522,133 @@ pub fn run_daemon(
             }
             return Err(format!("poll failed: {err}"));
         }
-        if rc == 0 {
-            continue;
-        }
-        if pfds[signal_idx].revents & libc::POLLIN != 0 {
-            let bytes = signals.drain();
-            if !bytes.is_empty() {
-                executor.reap_ready();
-            }
-            if SHUTDOWN.load(Ordering::SeqCst) {
-                eprintln!("touchpad-toolkit: shutting down");
-                return Ok(());
-            }
-        }
-        for (i, rt) in runtimes.iter_mut().enumerate() {
-            let rev = pfds[i].revents;
-            if rev & libc::POLLIN != 0 {
-                let now = now_ms(start);
-                match rt.open.drain_frames() {
-                    Ok(frames) => {
-                        for frame in frames {
-                            rt.contacts = frame.clone();
-                            if paused {
-                                // Keep engines synchronized with all-up frames so resume is
-                                // gated on an all-contacts-up observation only when needed.
-                                if frame.is_empty() {
-                                    let _ = rt.engine.on_frame(now, &[]);
-                                }
-                            } else {
-                                let outs = rt.engine.on_frame(now, &frame);
-                                apply_hud_outputs(&mut hud, &outs, &config);
-                                dispatch_outputs(outs, &config, &mut executor, verbose);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        return Err(format!("touchpad {} error: {e}", rt.open.path.display()));
-                    }
+        // Poll timeouts still fall through to the settings-window tick below so egui
+        // animation/repaint deadlines are serviced without new input events.
+        if rc > 0 {
+            if pfds[signal_idx].revents & libc::POLLIN != 0 {
+                let bytes = signals.drain();
+                if !bytes.is_empty() {
+                    executor.reap_ready();
                 }
-            } else if rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                return Err(format!("touchpad {} disconnected", rt.open.path.display()));
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    eprintln!("touchpad-toolkit: shutting down");
+                    return Ok(());
+                }
             }
-        }
-        if let Some(idx) = tray_idx
-            && pfds[idx].revents & libc::POLLIN != 0
-        {
-            loop {
-                let action = tray.as_mut().and_then(|t| t.poll_action());
-                let Some(action) = action else { break };
-                match action {
-                    TrayAction::Configure => {
-                        if let Some(ui) = config_ui.as_mut() {
-                            ui.raise();
-                        } else {
-                            match ConfigUi::open(config_path, &config) {
-                                Ok(ui) => {
-                                    ui.raise();
-                                    config_ui = Some(ui);
-                                    eprintln!("touchpad-toolkit: settings window opened");
-                                }
-                                Err(e) => {
-                                    eprintln!("touchpad-toolkit: cannot open settings window: {e}")
+            for (i, rt) in runtimes.iter_mut().enumerate() {
+                let rev = pfds[i].revents;
+                if rev & libc::POLLIN != 0 {
+                    let now = now_ms(start);
+                    match rt.open.drain_frames() {
+                        Ok(frames) => {
+                            for frame in frames {
+                                rt.contacts = frame.clone();
+                                if paused {
+                                    // Keep engines synchronized with all-up frames so resume is
+                                    // gated on an all-contacts-up observation only when needed.
+                                    if frame.is_empty() {
+                                        let _ = rt.engine.on_frame(now, &[]);
+                                    }
+                                } else {
+                                    let outs = rt.engine.on_frame(now, &frame);
+                                    apply_hud_outputs(&mut hud, &outs, &config);
+                                    dispatch_outputs(outs, &config, &mut executor, verbose);
                                 }
                             }
                         }
+                        Err(e) => {
+                            return Err(format!("touchpad {} error: {e}", rt.open.path.display()));
+                        }
                     }
-                    TrayAction::TogglePause => {
-                        paused = !paused;
-                        if paused {
-                            reset_engines(&mut runtimes);
-                            if let Some(h) = hud.as_mut() {
-                                h.clear_popup();
+                } else if rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    return Err(format!("touchpad {} disconnected", rt.open.path.display()));
+                }
+            }
+            if let Some(idx) = tray_idx
+                && pfds[idx].revents & libc::POLLIN != 0
+            {
+                loop {
+                    let action = tray.as_mut().and_then(|t| t.poll_action());
+                    let Some(action) = action else { break };
+                    match action {
+                        TrayAction::Configure => {
+                            if let Some(ui) = config_ui.as_mut() {
+                                ui.raise();
+                            } else {
+                                match ConfigUi::open(config_path, &config) {
+                                    Ok(ui) => {
+                                        ui.raise();
+                                        config_ui = Some(ui);
+                                        eprintln!("touchpad-toolkit: settings window opened");
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "touchpad-toolkit: cannot open settings window: {e}"
+                                        )
+                                    }
+                                }
                             }
                         }
-                        sync_hud(
-                            &mut hud,
-                            &runtimes,
-                            &mut config,
-                            config_path,
-                            show_pad_map,
-                            paused,
-                        );
-                        if let Some(t) = tray.as_mut() {
-                            t.set_state(paused, show_pad_map);
+                        TrayAction::TogglePause => {
+                            paused = !paused;
+                            if paused {
+                                reset_engines(&mut runtimes);
+                                if let Some(h) = hud.as_mut() {
+                                    h.clear_popup();
+                                }
+                            }
+                            sync_hud(
+                                &mut hud,
+                                &runtimes,
+                                &mut config,
+                                config_path,
+                                show_pad_map,
+                                paused,
+                            );
+                            if let Some(t) = tray.as_mut() {
+                                t.set_state(paused, show_pad_map);
+                            }
+                            eprintln!(
+                                "touchpad-toolkit: gestures {}",
+                                if paused { "paused" } else { "resumed" }
+                            );
                         }
-                        eprintln!(
-                            "touchpad-toolkit: gestures {}",
-                            if paused { "paused" } else { "resumed" }
-                        );
-                    }
-                    TrayAction::TogglePadMap => {
-                        show_pad_map = !show_pad_map;
-                        sync_hud(
-                            &mut hud,
-                            &runtimes,
-                            &mut config,
-                            config_path,
-                            show_pad_map,
-                            paused,
-                        );
-                        if let Some(t) = tray.as_mut() {
-                            t.set_state(paused, show_pad_map);
+                        TrayAction::TogglePadMap => {
+                            show_pad_map = !show_pad_map;
+                            sync_hud(
+                                &mut hud,
+                                &runtimes,
+                                &mut config,
+                                config_path,
+                                show_pad_map,
+                                paused,
+                            );
+                            if let Some(t) = tray.as_mut() {
+                                t.set_state(paused, show_pad_map);
+                            }
+                            eprintln!(
+                                "touchpad-toolkit: pad map {}",
+                                if show_pad_map { "shown" } else { "hidden" }
+                            );
                         }
-                        eprintln!(
-                            "touchpad-toolkit: pad map {}",
-                            if show_pad_map { "shown" } else { "hidden" }
-                        );
-                    }
-                    TrayAction::ReloadConfig => match try_reload(
-                        config_path,
-                        &mut config,
-                        &mut runtimes,
-                        &mut hud,
-                        headless,
-                        paused,
-                        show_pad_map,
-                    ) {
-                        Ok(()) => eprintln!("touchpad-toolkit: config reloaded"),
-                        Err(e) => eprintln!(
-                            "touchpad-toolkit: reload failed (keeping previous config): {e}"
-                        ),
-                    },
-                    TrayAction::Quit => {
-                        eprintln!("touchpad-toolkit: quitting from tray");
-                        return Ok(());
+                        TrayAction::ReloadConfig => match try_reload(
+                            config_path,
+                            &mut config,
+                            &mut runtimes,
+                            &mut hud,
+                            headless,
+                            paused,
+                            show_pad_map,
+                        ) {
+                            Ok(()) => eprintln!("touchpad-toolkit: config reloaded"),
+                            Err(e) => eprintln!(
+                                "touchpad-toolkit: reload failed (keeping previous config): {e}"
+                            ),
+                        },
+                        TrayAction::Quit => {
+                            eprintln!("touchpad-toolkit: quitting from tray");
+                            return Ok(());
+                        }
                     }
                 }
             }
