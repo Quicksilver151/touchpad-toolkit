@@ -259,7 +259,7 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       geometry, XShape emptiness, pixels, no idle redraws, hide/unmap, cleanup.
       *Verify:* `cargo test hud`; script passes on private Xvfb; no live display touched;
       retained Spleen/fountain-of-colors notices where applicable.
-      **Verified 2026-12-31 (private Xvfb):** `src/hud/{mod,x11,painter}.rs` + `src/gl/egl.rs` implement a click-through ARGB override-redirect top strip (1920x320 on 1920x1080 Xvfb), empty XShape input region, utility/above/sticky/skip-taskbar/pager properties, XRandR primary fallback, lazy EGL/GLES3 + egui 0.29 painter, on-demand paint/unmap, and software-GL opt-in/rejection. `tests/hud-xvfb.sh` (private Xvfb :98, `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1`) passes the ignored `tests/hud_xvfb.rs` test: geometry, unmapped hidden state, map state, empty input shape, no leftover HUD window; 44 library tests include layout/model/color cases.
+      **Verified 2027-01-01 (private Xvfb; tight-window fix):** `src/hud/{mod,x11,painter}.rs` + `src/gl/egl.rs` implement two click-through ARGB override-redirect windows sized tightly to their visible widgets (popup 432x44 at (744,16) for the default dock / 412x44 at (754,16) for the axis popup; pad-map card 256x210 at (1644,20) on 1920x1080 Xvfb), each created 1x1 while hidden, empty XShape input, utility/above/sticky/skip-taskbar/pager properties, XRandR primary fallback, per-window lazy EGL/GLES3 + egui 0.29 painters, on-demand paint/unmap, software-GL opt-in/rejection. Fixes the previous full-width ARGB strip whose transparent area caused picom blur/shadow across the screen. `tests/hud-xvfb.sh` passes `tests/hud_xvfb.rs`: tight geometry/position per window, hidden 1x1/unmapped, map states, empty input shape, no leftover windows; library tests include layout/model/color cases.
 - [x] **R3.2** Implement quick-actions dock runtime/state/layout: map engine dock events
       to HUD visibility, selected index, equal-width items, overflow fit to monitor width,
       rounded bar/items, theme colours, text clipping, show/hide per commit/cancel/pause/
@@ -270,7 +270,7 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       hide after lift/dock commit command via fake script.
       *Verify:* tests + script pass; pixels/geometry recorded; no real commands on live
       display.
-      **Verified 2026-12-31 (private Xvfb + headless):** dock model/output mapping and layout/painting implemented (equal-width items, overflow shrink, colors/rounding, label clipping, selection highlight, show/hide on open/close, axis popup shares slot). Xvfb test observes mapped bar pixels and a pixel change after selection moves to item 2, then unmaps on DockClosed; headless model test covers open/select/commit/close and default items.
+      **Verified 2026-12-31 (private Xvfb + headless):** dock model/output mapping and layout/painting implemented (equal-width items, overflow shrink, colors/rounding, label clipping, selection highlight, show/hide on open/close, axis popup shares slot). Xvfb test observes the tight 432x44 dock window at (744,16), mapped bar pixels and a pixel change after selection moves to item 2, then unmaps on DockClosed; headless model test covers open/select/commit/close and default items.
 - [x] **R3.3** Implement the axis slider popup per PLAN §7.3: show the top-centre popup
       for axes with `overlay = true` on open, shared popup slot with the dock (most
       recently opened active), horizontal bar at `3*item_width + 2*item_gap` clamped to
@@ -283,7 +283,7 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       cleanup.
       *Verify:* tests + `tests/hud-xvfb.sh` (or `tests/axis-xvfb.sh`) pass with fake-script
       axis commands; record geometry/pixel evidence.
-      **Verified 2026-12-31 (private Xvfb + headless):** axis popup shows only for `overlay = true`, label + fill + integer percent, shared top-centre geometry, value updates on AxisChanged/AxisValue, unmaps on AxisClosed; non-overlay axes map no popup. Xvfb test compares 25% vs 80% popup pixels; layout tests cover 412 px width and narrow-screen clamp.
+      **Verified 2026-12-31 (private Xvfb + headless):** axis popup shows only for `overlay = true`, label + fill + integer percent, shared top-centre geometry, value updates on AxisChanged/AxisValue, unmaps on AxisClosed; non-overlay axes map no popup. Xvfb test verifies the tight 412x44 popup at (754,16) and compares 25% vs 80% pixels; layout tests cover 412 px width, narrow-screen clamp, and origin.
 - [x] **R3.4** Implement pad map HUD: toggle/session state hooks (CLI/session field now,
       tray wiring in Phase 4), pad frame at width_mm:height_mm aspect (≤240 px), zones
       with labels, live contact dots for first selected device, Paused header, top-right
@@ -292,7 +292,7 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       dots, pause label, hide/unmap, cleanup.
       *Verify:* tests + script pass on private Xvfb using synthetic trace/uinput contacts;
       record screenshots/statistics in ROADMAP.
-      **Verified 2026-12-31 (private Xvfb + headless):** pad-map model/layout/painter implemented (top-right card, aspect-preserving pad area, zones, live contact dots, Paused header, no pixels outside the card). Xvfb test paints pad map with zones/contacts/paused, verifies top-right nonzero pixels and transparent left area, then unmaps when cleared. Session update + `--show-pad-map` hook implemented.
+      **Verified 2026-12-31 (private Xvfb + headless):** pad-map model/layout/painter implemented (top-right card, aspect-preserving pad area, zones, live contact dots, Paused header, no pixels outside the card). Xvfb test paints the tight 256x210 pad-map window at (1644,20), verifies its pixels, then unmaps when cleared. Session update + `--show-pad-map` hook implemented.
 - [x] **R3.5** Integrate HUD with `run` (non-headless) session: X11 connection, poll
       integration, engine dock/axis events → HUD, expose/configure handling, transactional
       reload refresh/theme update, pause/reset hides top-centre popups but preserves
@@ -523,3 +523,4 @@ update and owner go-ahead.
 | 2026-12-31 | Phase 4 started: XEmbed tray + popup menu implemented and verified on private Xvfb (`tests/tray-xvfb.sh`), R4.1 ticked. Session pause/reload/pad-map tray action wiring and transactional reload implemented (R4.2 pending end-to-end Xvfb lifecycle verification). R3.5/R4.2 and R4.3–R4.6 remain open due to no readable touchpad/live-desktop access in this environment. Phase 5 not opened. |
 | 2026-12-31 | Phase 5 settings window implemented: `src/config_ui.rs` managed X11/EGL egui window with all config pages, pad-map zone drag/resize preview, raw TOML load, canonical serialization, draft/apply/save/reload/reset/auto-save/dirty-confirm logic; tray Configure… added; session opens/focuses/applies/closes it. Private-Xvfb `tests/config-ui-xvfb.sh` passes window/render/cleanup smoke; unit tests cover state logic; R5.2 ticked, R5.1/R5.3–R5.6 remain open (interactive/budget/real QA). |
 | 2027-01-01 | Full-daemon private-Xvfb lifecycle test added (`tests/daemon-xvfb.sh`): HUD+tray+settings window+real touchpad read passively; Show pad map, Configure, Pause/Resume, Reload with windows preserved, tray Quit exit 0 and cleanup all pass. R3.5 and R4.2 ticked. GUI gaps reduced: zone rename with reference updates, colour picker, Save/Apply/Auto-save/Reset unit tests. CLI default-XDG test made environment-safe (spawns dry-run, clean SIGTERM or permission failure). R5.3/R5.4 interactive Xvfb edit tests, R5.1/R5.5/R5.6, and R4.3–R4.6 real budgets/QA remain open. |
+| 2027-01-01 | Bug fix (owner report): pad map spawned a full-width transparent ARGB strip that picom blurred/shadowed across the screen. HUD now uses two tight windows: top-centre popup exactly dock/axis size and top-right pad-map card exactly card size, both created 1x1 while hidden; session polls both X fds. PLAN §7.1 updated before implementation; hud layout/Xvfb tests updated to assert tight geometry ((744,16,432,44), (754,16,412,44), (1644,20,256,210)). |
