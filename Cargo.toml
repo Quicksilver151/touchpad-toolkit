@@ -1,0 +1,19 @@
+[package]
+name = "touchpad-toolkit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Spatial touchpad gestures, combinations, edge controls, and HUD overlays for Linux/X11"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1.2"
+confy = "2.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
