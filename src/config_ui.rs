@@ -2171,6 +2171,18 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
     }
 }
 
+fn sync_axis_label(
+    old_name: &str,
+    new_name: &str,
+    label: &str,
+    generic_label: &str,
+) -> Option<String> {
+    if new_name == old_name {
+        return None;
+    }
+    (label.is_empty() || label == old_name || label == generic_label).then(|| new_name.to_string())
+}
+
 fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     panel_heading(ui, Page::Axes.label(), Page::Axes.description());
     let zones = zone_options(&state.draft.zones);
@@ -2192,14 +2204,19 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     ui.add_space(8.0);
     let mut remove: Option<usize> = None;
     for (i, a) in state.draft.axes.iter_mut().enumerate() {
+        let generic_label = format!("Axis {}", i + 1);
+        if let Some(label) = sync_axis_label(&generic_label, &a.name, &a.label, &generic_label) {
+            a.label = label;
+        }
+        let old_name = a.name.clone();
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Axis {}", i + 1))
-                        .size(14.5)
-                        .strong()
-                        .color(COL_TEXT),
-                );
+                let title = if a.name.trim().is_empty() {
+                    generic_label.clone()
+                } else {
+                    a.name.trim().to_string()
+                };
+                ui.label(RichText::new(title).size(14.5).strong().color(COL_TEXT));
                 ui.add_space(4.0);
                 field_label(ui, "Name");
                 ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(110.0));
@@ -2254,9 +2271,12 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                 );
                 toggle_with_label(ui, &mut a.invert, "Invert");
                 toggle_with_label(ui, &mut a.overlay, "Show popup");
-                field_label(ui, "Label");
+                field_label(ui, "Popup label");
                 ui.add(egui::TextEdit::singleline(&mut a.label).desired_width(110.0));
             });
+            if let Some(label) = sync_axis_label(&old_name, &a.name, &a.label, &generic_label) {
+                a.label = label;
+            }
             command_row(ui, &mut a.command);
         });
     }
@@ -2265,8 +2285,9 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     }
     if add_clicked {
         let n = state.draft.axes.len() + 1;
+        let name = format!("axis-{n}");
         state.draft.axes.push(Axis {
-            name: format!("axis-{n}"),
+            name: name.clone(),
             zone: zones[0].clone(),
             axis: AxisKind::X,
             fingers: 1,
@@ -2274,7 +2295,7 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
             mode: AxisMode::Absolute,
             step_pct: 1.0,
             invert: false,
-            label: format!("Axis {n}"),
+            label: name,
             overlay: true,
             command: "true".into(),
         });
@@ -3030,6 +3051,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn axis_name_syncs_auto_popup_label_but_preserves_custom_label() {
+        assert_eq!(
+            sync_axis_label("volume", "master-volume", "", "Axis 1"),
+            Some("master-volume".into())
+        );
+        assert_eq!(
+            sync_axis_label("volume", "master-volume", "volume", "Axis 1"),
+            Some("master-volume".into())
+        );
+        assert_eq!(
+            sync_axis_label("volume", "master-volume", "Axis 1", "Axis 1"),
+            Some("master-volume".into())
+        );
+        assert_eq!(
+            sync_axis_label("volume", "master-volume", "Speaker", "Axis 1"),
+            None,
+            "custom popup label must be preserved"
+        );
+        assert_eq!(
+            sync_axis_label("volume", "volume", "Axis 1", "Axis 1"),
+            None,
+            "unchanged name must not rewrite label"
+        );
+        assert_eq!(
+            sync_axis_label("Axis 1", "volume", "Axis 1", "Axis 1"),
+            Some("volume".into()),
+            "stale generic Axis N label migrates to the axis name"
+        );
+    }
+
+    #[test]
     fn ui_style_uses_catppuccin_mocha_with_lavender_accent() {
         let style = ui_style();
         assert_eq!(style.visuals.panel_fill, COL_BASE);
@@ -3444,6 +3496,7 @@ mod tests {
         let _ = click_named(&ctx, &mut st, &mut t, "add-axis");
         assert_eq!(st.draft.axes.len(), 1);
         assert_eq!(st.draft.axes[0].zone, "top-edge");
+        assert_eq!(st.draft.axes[0].label, st.draft.axes[0].name);
         let _ = click_named(&ctx, &mut st, &mut t, "delete-axis-0");
         assert!(st.draft.axes.is_empty());
 
