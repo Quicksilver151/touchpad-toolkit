@@ -1,4 +1,5 @@
 //! Private-Xvfb HUD integration checks. Run via tests/hud-xvfb.sh (ignored by default).
+//! Verifies the tight per-widget windows (top-centre popup, top-right pad map).
 
 use std::collections::BTreeMap;
 
@@ -13,7 +14,6 @@ fn connect() -> RustConnection {
     let (c, _) = RustConnection::connect(None).expect("connect X11");
     c
 }
-
 fn map_state(conn: &RustConnection, win: u32) -> MapState {
     conn.get_window_attributes(win)
         .unwrap()
@@ -21,7 +21,6 @@ fn map_state(conn: &RustConnection, win: u32) -> MapState {
         .unwrap()
         .map_state
 }
-
 fn input_shape_empty(conn: &RustConnection, win: u32) -> bool {
     conn.shape_get_rectangles(win, shape::SK::INPUT)
         .unwrap()
@@ -30,7 +29,10 @@ fn input_shape_empty(conn: &RustConnection, win: u32) -> bool {
         .rectangles
         .is_empty()
 }
-
+fn geometry(conn: &RustConnection, win: u32) -> (i16, i16, u16, u16) {
+    let g = conn.get_geometry(win).unwrap().reply().unwrap();
+    (g.x, g.y, g.width, g.height)
+}
 fn image(conn: &RustConnection, win: u32, x: i16, y: i16, w: u16, h: u16) -> Vec<u8> {
     conn.get_image(ImageFormat::Z_PIXMAP, win, x, y, w, h, u32::MAX)
         .unwrap()
@@ -38,7 +40,6 @@ fn image(conn: &RustConnection, win: u32, x: i16, y: i16, w: u16, h: u16) -> Vec
         .unwrap()
         .data
 }
-
 fn nonzero(bytes: &[u8]) -> usize {
     bytes
         .chunks(4)
@@ -48,59 +49,57 @@ fn nonzero(bytes: &[u8]) -> usize {
 
 #[test]
 #[ignore = "requires private Xvfb + software GL opt-in; run tests/hud-xvfb.sh"]
-fn hud_window_lifecycle_dock_axis_padmap_and_pixels() {
+fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
     let cfg = Config::parse(Config::template()).unwrap();
     let axis_cfg = Config::parse(
         "[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='seek'\nzone='bottom'\naxis='x'\nfingers=1\nmode='absolute'\nstep_pct=1.0\nlabel='Seek'\noverlay=true\ncommand='x'\n",
     )
     .unwrap();
-    let mut hud = Hud::new(cfg.hud.clone()).expect("create HUD window");
-    let win = hud.window_id();
+    let mut hud = Hud::new(cfg.hud.clone()).expect("create HUD windows");
+    let popup_win = hud.popup_window_id();
+    let map_win = hud.map_window_id();
     let conn = connect();
-    // Use a separate querying connection; wait briefly for the window to exist.
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let geom = conn.get_geometry(win).unwrap().reply().unwrap();
-    assert_eq!(
-        (geom.width, geom.height),
-        (1920, 320),
-        "HUD strip geometry on 1920x1080 Xvfb"
-    );
-    assert_eq!(map_state(&conn, win), MapState::UNMAPPED);
-    assert!(
-        input_shape_empty(&conn, win),
-        "HUD input shape must be click-through"
-    );
-
-    // Hidden sync must not map the window.
+    // Both windows exist, start 1x1 and unmapped, and are click-through.
+    for w in [popup_win, map_win] {
+        let (_, _, gw, gh) = geometry(&conn, w);
+        assert_eq!((gw, gh), (1, 1), "hidden HUD windows stay 1x1");
+        assert_eq!(map_state(&conn, w), MapState::UNMAPPED);
+        assert!(
+            input_shape_empty(&conn, w),
+            "HUD input shape must be click-through"
+        );
+    }
+    assert!(!hud.popup_mapped() && !hud.map_mapped());
     hud.sync().unwrap();
-    assert!(!hud.window_mapped());
-    assert_eq!(map_state(&conn, win), MapState::UNMAPPED);
+    assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
+    assert_eq!(map_state(&conn, map_win), MapState::UNMAPPED);
 
-    // Dock popup: maps, paints non-transparent pixels in top-centre bar, selection changes pixels.
+    // Dock popup: only the popup window maps, sized/positioned tightly to the dock bar.
     hud.apply_outputs(&[Output::DockOpened { dock: 0, item: 0 }], &cfg);
     hud.sync().unwrap();
-    assert!(hud.window_mapped());
-    assert_eq!(map_state(&conn, win), MapState::VIEWABLE);
-    assert!(input_shape_empty(&conn, win));
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    let bar0 = image(&conn, win, 744, 16, 432, 44);
-    let n0 = nonzero(&bar0);
-    assert!(
-        n0 > 1000,
-        "dock should paint a visible bar, nonzero pixels={n0}"
-    );
-    // Top-left area is transparent when only the dock is shown.
-    let corner = image(&conn, win, 40, 100, 120, 80);
+    assert!(hud.popup_mapped() && !hud.map_mapped());
+    assert_eq!(map_state(&conn, popup_win), MapState::VIEWABLE);
+    assert_eq!(map_state(&conn, map_win), MapState::UNMAPPED);
     assert_eq!(
-        nonzero(&corner),
-        0,
-        "transparent HUD background must stay zero"
+        geometry(&conn, popup_win),
+        (744, 16, 432, 44),
+        "dock window must be exactly the 432x44 bar at top-centre"
+    );
+    assert!(input_shape_empty(&conn, popup_win));
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let bar0 = image(&conn, popup_win, 0, 0, 432, 44);
+    assert!(
+        nonzero(&bar0) > 1000,
+        "dock should paint a visible bar, nonzero={}",
+        nonzero(&bar0)
     );
     hud.apply_outputs(&[Output::DockSelectionChanged { dock: 0, item: 2 }], &cfg);
     hud.sync().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(80));
-    let bar2 = image(&conn, win, 744, 16, 432, 44);
+    let bar2 = image(&conn, popup_win, 0, 0, 432, 44);
     assert_ne!(bar0, bar2, "selection highlight should repaint the dock");
+    assert_eq!(geometry(&conn, popup_win), (744, 16, 432, 44));
     hud.apply_outputs(
         &[Output::DockClosed {
             dock: 0,
@@ -109,10 +108,10 @@ fn hud_window_lifecycle_dock_axis_padmap_and_pixels() {
         &cfg,
     );
     hud.sync().unwrap();
-    assert_eq!(map_state(&conn, win), MapState::UNMAPPED);
-    assert!(!hud.window_mapped());
+    assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
+    assert!(!hud.popup_mapped());
 
-    // Axis popup (overlay=true) shares the top-centre slot.
+    // Axis popup (overlay=true) reuses the tight popup window at 412x44, x=754.
     hud.apply_outputs(
         &[Output::AxisOpened {
             axis: 0,
@@ -123,9 +122,10 @@ fn hud_window_lifecycle_dock_axis_padmap_and_pixels() {
         &axis_cfg,
     );
     hud.sync().unwrap();
-    assert_eq!(map_state(&conn, win), MapState::VIEWABLE);
+    assert_eq!(map_state(&conn, popup_win), MapState::VIEWABLE);
+    assert_eq!(geometry(&conn, popup_win), (754, 16, 412, 44));
     std::thread::sleep(std::time::Duration::from_millis(80));
-    let bar25 = image(&conn, win, 754, 16, 412, 44);
+    let bar25 = image(&conn, popup_win, 0, 0, 412, 44);
     assert!(nonzero(&bar25) > 1000, "axis popup should paint");
     hud.apply_outputs(
         &[Output::AxisChanged {
@@ -142,13 +142,13 @@ fn hud_window_lifecycle_dock_axis_padmap_and_pixels() {
     );
     hud.sync().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(80));
-    let bar80 = image(&conn, win, 754, 16, 412, 44);
+    let bar80 = image(&conn, popup_win, 0, 0, 412, 44);
     assert_ne!(bar25, bar80, "axis fill/label should change with value");
     hud.apply_outputs(&[Output::AxisClosed { axis: 0 }], &axis_cfg);
     hud.sync().unwrap();
-    assert_eq!(map_state(&conn, win), MapState::UNMAPPED);
+    assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
 
-    // Pad map shows top-right only and keeps the rest transparent.
+    // Pad map: only the map window maps, sized to the card and aligned top-right.
     let zones = BTreeMap::from([(
         "top".to_string(),
         touchpad_toolkit::zones::Zone::from_percent("top", [0.0, 0.0, 100.0, 12.0]),
@@ -162,24 +162,23 @@ fn hud_window_lifecycle_dock_axis_padmap_and_pixels() {
         paused: true,
     }));
     hud.sync().unwrap();
-    assert_eq!(map_state(&conn, win), MapState::VIEWABLE);
+    assert_eq!(map_state(&conn, map_win), MapState::VIEWABLE);
+    assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
+    assert_eq!(
+        geometry(&conn, map_win),
+        (1644, 20, 256, 210),
+        "pad map card must be exactly 256x210 at top-right"
+    );
+    assert!(input_shape_empty(&conn, map_win));
     std::thread::sleep(std::time::Duration::from_millis(80));
-    let map_img = image(&conn, win, 1664, 20, 236, 208);
+    let map_img = image(&conn, map_win, 0, 0, 256, 210);
     assert!(
         nonzero(&map_img) > 1000,
-        "pad map should paint top-right card"
+        "pad map should paint its tight card"
     );
-    let left = image(&conn, win, 100, 100, 200, 100);
-    assert_eq!(nonzero(&left), 0, "pad map must not paint elsewhere");
     hud.set_pad_map(None);
-    hud.apply_outputs(
-        &[Output::DockClosed {
-            dock: 0,
-            committed: false,
-        }],
-        &cfg,
-    );
     hud.sync().unwrap();
-    assert_eq!(map_state(&conn, win), MapState::UNMAPPED);
+    assert_eq!(map_state(&conn, map_win), MapState::UNMAPPED);
+    assert!(!hud.map_mapped());
     drop(hud);
 }

@@ -23,6 +23,11 @@ pub struct HudX11Events {
 
 pub struct OverlayWindow {
     conn: RustConnection,
+    monitor_x: i32,
+    monitor_y: i32,
+    monitor_w: u16,
+    monitor_h: u16,
+    loaded_pos: Option<(u16, u16)>,
     window: xproto::Window,
     colormap: xproto::Colormap,
     visual_id: xproto::Visualid,
@@ -109,8 +114,9 @@ impl OverlayWindow {
         if mw == 0 || mh == 0 {
             return Err("primary monitor has zero size".into());
         }
-        let width = mw;
-        let height = HUD_WINDOW_HEIGHT.min(mh);
+        // Windows are created 1x1 at the monitor origin and resized tightly when shown.
+        let width = 1u16;
+        let height = 1u16;
         let colormap = conn.generate_id().map_err(conn_err)?;
         conn.create_colormap(
             xproto::ColormapAlloc::NONE,
@@ -151,6 +157,11 @@ impl OverlayWindow {
 
         let mut win = Self {
             conn,
+            monitor_x: i32::from(mx),
+            monitor_y: i32::from(my),
+            monitor_w: mw,
+            monitor_h: mh,
+            loaded_pos: None,
             window,
             colormap,
             visual_id: visual.visual_id,
@@ -286,6 +297,45 @@ impl OverlayWindow {
     }
     pub fn is_mapped(&self) -> bool {
         self.mapped
+    }
+
+    pub fn monitor_size(&self) -> (u16, u16) {
+        (self.monitor_w, self.monitor_h)
+    }
+
+    /// Configure the tight HUD window at a monitor-local position/size.
+    pub fn set_geometry(
+        &mut self,
+        local_x: u16,
+        local_y: u16,
+        width: u16,
+        height: u16,
+    ) -> Result<bool, String> {
+        let width = width.max(1);
+        let height = height.max(1);
+        if width == self.width
+            && height == self.height
+            && self.loaded_pos == Some((local_x, local_y))
+        {
+            return Ok(false);
+        }
+        let x = self.monitor_x + i32::from(local_x);
+        let y = self.monitor_y + i32::from(local_y);
+        self.conn
+            .configure_window(
+                self.window,
+                &xproto::ConfigureWindowAux::new()
+                    .x(x)
+                    .y(y)
+                    .width(u32::from(width))
+                    .height(u32::from(height)),
+            )
+            .map_err(conn_err)?;
+        self.conn.flush().map_err(conn_err)?;
+        self.width = width;
+        self.height = height;
+        self.loaded_pos = Some((local_x, local_y));
+        Ok(true)
     }
 
     pub fn show(&mut self) -> Result<(), String> {

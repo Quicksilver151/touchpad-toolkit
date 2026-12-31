@@ -431,14 +431,15 @@ pub fn run_daemon(
             events: libc::POLLIN,
             revents: 0,
         });
-        let hud_idx = hud.as_ref().map(|h| {
-            pfds.push(libc::pollfd {
-                fd: h.raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            });
-            pfds.len() - 1
-        });
+        if let Some(h) = hud.as_ref() {
+            for fd in h.raw_fds() {
+                pfds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+        }
         let tray_idx = tray.as_ref().and_then(|t| t.borrowed_fd()).map(|fd| {
             pfds.push(libc::pollfd {
                 fd: std::os::fd::AsRawFd::as_raw_fd(&fd),
@@ -503,12 +504,6 @@ pub fn run_daemon(
             } else if rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 return Err(format!("touchpad {} disconnected", rt.open.path.display()));
             }
-        }
-        if let Some(idx) = hud_idx
-            && pfds[idx].revents & libc::POLLIN != 0
-            && let Some(h) = hud.as_mut()
-        {
-            h.process_events();
         }
         if let Some(idx) = tray_idx
             && pfds[idx].revents & libc::POLLIN != 0

@@ -1,9 +1,13 @@
-//! X11 HUD: quick-actions dock, axis slider popup, and pad map (PLAN.md §7.1–§7.4).
+//! X11 HUD (PLAN.md §7.1–§7.4): click-through ARGB overlays with **tight window
+//! geometry** — one small top-centre popup window (dock or axis slider) and one small
+//! top-right pad-map window. Transparent full-screen/strip windows are avoided so
+//! compositor blur/shadows only cover the visible widget.
 
 pub mod painter;
 pub mod x11;
 
 use std::collections::BTreeMap;
+use std::os::fd::RawFd;
 
 use egui::{
     Align2, Color32, Context, FontId, FullOutput, Id, LayerId, Order, Pos2, RawInput, Rect, Stroke,
@@ -17,6 +21,8 @@ use crate::gl::egl::EglContext;
 use crate::zones::Zone;
 use painter::{EguiPainter, parse_hex_color};
 use x11::OverlayWindow;
+
+pub const MAP_MARGIN: f32 = 20.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Popup {
@@ -153,48 +159,50 @@ impl HudModel {
 }
 
 // ---------------------------------------------------------------------------
-// Pure layout helpers
+// Pure layout (all coordinates local to a tight overlay window unless noted)
 // ---------------------------------------------------------------------------
 
-pub fn dock_layout(win_w: f32, hud: &HudConfig, n: usize) -> (Rect, f32) {
+/// Returns `(window_width, item_width)` for the dock on a monitor `monitor_w` wide.
+pub fn dock_metrics(monitor_w: f32, hud: &HudConfig, n: usize) -> (f32, f32) {
     let margin = hud.margin_top as f32;
     let gap = hud.item_gap as f32;
     let padding = hud.padding as f32;
-    let height = hud.item_height as f32;
-    let n = n.max(1) as f32;
-    let avail = (win_w - 2.0 * margin).max(1.0);
+    let n_f = n.max(1) as f32;
+    let avail = (monitor_w - 2.0 * margin).max(1.0);
     let pref_item = hud.item_width as f32;
     let mut item_w = pref_item;
-    let total_pref = 2.0 * padding + n * pref_item + (n - 1.0) * gap;
+    let total_pref = 2.0 * padding + n_f * pref_item + (n_f - 1.0) * gap;
     if total_pref > avail {
-        item_w = ((avail - 2.0 * padding - (n - 1.0) * gap) / n).max(8.0);
+        item_w = ((avail - 2.0 * padding - (n_f - 1.0) * gap) / n_f).max(8.0);
     }
-    let total = (2.0 * padding + n * item_w + (n - 1.0) * gap).min(win_w.max(1.0));
-    let x = ((win_w - total) / 2.0).max(0.0);
-    (
-        Rect::from_min_size(Pos2::new(x, margin), Vec2::new(total, height)),
-        item_w,
-    )
+    let total = (2.0 * padding + n_f * item_w + (n_f - 1.0) * gap).min(monitor_w.max(1.0));
+    (total, item_w)
 }
 
-pub fn axis_layout(win_w: f32, hud: &HudConfig) -> Rect {
+pub fn axis_metrics(monitor_w: f32, hud: &HudConfig) -> (f32, f32) {
     let margin = hud.margin_top as f32;
-    let pref = (3.0 * hud.item_width + 2.0 * hud.item_gap) as f32;
-    let w = pref.min((win_w - 2.0 * margin).max(48.0));
-    let x = ((win_w - w) / 2.0).max(0.0);
-    Rect::from_min_size(Pos2::new(x, margin), Vec2::new(w, hud.item_height as f32))
+    let pref = 3.0 * hud.item_width + 2.0 * hud.item_gap;
+    let w = (pref as f32).min((monitor_w - 2.0 * margin).max(48.0));
+    (w, hud.item_height as f32)
 }
 
-/// Returns `(card_rect, pad_rect, header_rect)` for the top-right pad map.
-pub fn pad_map_layout(win_w: f32, win_h: f32, data: &PadMapData) -> (Rect, Rect, Rect) {
-    let margin = 20.0f32;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PadMapLayout {
+    pub card_w: f32,
+    pub card_h: f32,
+    pub header: Rect,
+    pub pad: Rect,
+}
+
+/// Tight local layout of the pad-map card. The card's top-left corner is (0,0).
+pub fn pad_map_layout(monitor_w: f32, monitor_h: f32, data: &PadMapData) -> PadMapLayout {
     let pad_pad = 8.0f32;
     let header_h = 22.0f32;
-    let max_card_w = 256.0f32.min((win_w - 2.0 * margin).max(96.0));
-    let max_pad_w = max_card_w - 2.0 * pad_pad;
-    let avail_h = (win_h - 2.0 * margin - header_h - 2.0 * pad_pad - 4.0).max(40.0);
+    let max_card_w = 256.0f32.min((monitor_w - 2.0 * MAP_MARGIN).max(96.0));
+    let max_pad_w = (max_card_w - 2.0 * pad_pad).max(24.0);
+    let avail_h = (monitor_h - 2.0 * MAP_MARGIN - header_h - 2.0 * pad_pad - 4.0).max(40.0);
     let aspect = (data.height_mm / data.width_mm.max(1.0)) as f32;
-    let mut pad_w = max_pad_w.max(24.0);
+    let mut pad_w = max_pad_w;
     let mut pad_h = pad_w * aspect;
     if pad_h > avail_h {
         pad_h = avail_h;
@@ -203,167 +211,192 @@ pub fn pad_map_layout(win_w: f32, win_h: f32, data: &PadMapData) -> (Rect, Rect,
     }
     let card_w = pad_w + 2.0 * pad_pad;
     let card_h = header_h + pad_h + 2.0 * pad_pad + 4.0;
-    let x = (win_w - margin - card_w).max(0.0);
-    let y = margin.min((win_h - card_h).max(0.0));
-    let card = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
     let header = Rect::from_min_size(
-        Pos2::new(x + pad_pad, y + pad_pad - 2.0),
+        Pos2::new(pad_pad, pad_pad - 2.0),
         Vec2::new(pad_w, header_h),
     );
     let pad = Rect::from_min_size(
-        Pos2::new(x + pad_pad, header.max.y + 2.0),
+        Pos2::new(pad_pad, header.max.y + 2.0),
         Vec2::new(pad_w, pad_h),
     );
-    (card, pad, header)
+    PadMapLayout {
+        card_w,
+        card_h,
+        header,
+        pad,
+    }
+}
+
+/// Monitor-local top-left position of the popup window (centred, margin_top below top).
+pub fn popup_origin(monitor_w: f32, window_w: f32, hud: &HudConfig) -> (u16, u16) {
+    let x = ((monitor_w - window_w) / 2.0).max(0.0).round() as u16;
+    (
+        x,
+        hud.margin_top.round().clamp(0.0, f64::from(u16::MAX)) as u16,
+    )
+}
+
+/// Monitor-local top-left position of the pad-map window (top-right, MAP_MARGIN in).
+pub fn map_origin(monitor_w: f32, card_w: f32) -> (u16, u16) {
+    let x = (monitor_w - MAP_MARGIN - card_w).max(0.0).round() as u16;
+    (x, MAP_MARGIN.round() as u16)
 }
 
 // ---------------------------------------------------------------------------
-// egui painting
+// Painting (each window only paints its own tight area)
 // ---------------------------------------------------------------------------
 
-pub fn paint_ui(ctx: &Context, model: &HudModel, win_w: f32, win_h: f32) {
-    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("hud")));
-    let bg = parse_hex_color(&model.theme.background);
-    let surface = parse_hex_color(&model.theme.surface);
-    let border = parse_hex_color(&model.theme.border);
-    let text = parse_hex_color(&model.theme.text);
-    let accent = parse_hex_color(&model.theme.accent);
-    let accent_text = parse_hex_color(&model.theme.accent_text);
-    let radius = model.theme.corner_radius as f32;
-    let font = model.theme.font_size as f32;
-
-    if let Some(popup) = &model.popup {
-        match popup {
-            Popup::Dock { items, selected } => {
-                let (bar, item_w) = dock_layout(win_w, &model.theme, items.len());
-                let r = radius.min(bar.height() / 2.0);
-                painter.rect_filled(bar, r, bg);
-                painter.rect_stroke(bar, r, Stroke::new(1.0_f32, border));
-                let padding = model.theme.padding as f32;
-                let gap = model.theme.item_gap as f32;
-                let inner_h = (bar.height() - 2.0 * padding).max(8.0);
-                let item_r = (r - padding * 0.5).max(0.0);
-                for (i, label) in items.iter().enumerate() {
-                    let x = bar.min.x + padding + i as f32 * (item_w + gap);
-                    let rect = Rect::from_min_size(
-                        Pos2::new(x, bar.min.y + padding),
-                        Vec2::new(item_w, inner_h),
-                    );
-                    let sel = i == *selected;
-                    painter.rect_filled(rect, item_r, if sel { accent } else { surface });
-                    let p = painter.with_clip_rect(rect.shrink2(Vec2::new(2.0, 0.0)));
-                    p.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(font),
-                        if sel { accent_text } else { text },
-                    );
-                }
-            }
-            Popup::Axis {
-                label,
-                value,
-                value_pct,
-            } => {
-                let rect = axis_layout(win_w, &model.theme);
-                let r = radius.min(rect.height() / 2.0);
-                painter.rect_filled(rect, r, bg);
-                painter.rect_stroke(rect, r, Stroke::new(1.0_f32, border));
-                let inner = rect.shrink2(Vec2::new(
-                    model.theme.padding as f32,
-                    model.theme.padding as f32,
-                ));
-                let track = inner;
-                painter.rect_filled(track, (r - model.theme.padding as f32).max(2.0), surface);
-                painter.rect_stroke(
-                    track,
-                    (r - model.theme.padding as f32).max(2.0),
-                    Stroke::new(1.0_f32, border),
-                );
-                let frac = (*value as f32).clamp(0.0, 1.0);
-                let mut fill = track;
-                fill.set_width((track.width() * frac).max(if frac > 0.0 { 2.0 } else { 0.0 }));
-                if fill.width() > 0.0 {
-                    painter.rect_filled(fill, (r - model.theme.padding as f32).max(2.0), accent);
-                }
-                let p = painter.with_clip_rect(track.shrink2(Vec2::new(8.0, 0.0)));
-                p.text(
-                    Pos2::new(track.min.x + 8.0, track.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(font),
-                    text,
-                );
-                let pct = format!("{}%", value_pct.round() as i32);
-                p.text(
-                    Pos2::new(track.max.x - 8.0, track.center().y),
-                    Align2::RIGHT_CENTER,
-                    pct,
-                    FontId::proportional(font),
-                    text,
-                );
-            }
-        }
-    }
-
-    if let Some(data) = &model.pad_map {
-        let (card, pad_rect, header) = pad_map_layout(win_w, win_h, data);
-        painter.rect_filled(card, 10.0, bg);
-        painter.rect_stroke(card, 10.0, Stroke::new(1.0_f32, border));
-        let title = if data.paused {
-            format!("{} (Paused)", data.device)
-        } else {
-            data.device.clone()
-        };
-        let p = painter.with_clip_rect(header);
+fn paint_dock(
+    ctx: &Context,
+    theme: &HudConfig,
+    items: &[String],
+    selected: usize,
+    bar_w: f32,
+    bar_h: f32,
+) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("popup")));
+    let bg = parse_hex_color(&theme.background);
+    let surface = parse_hex_color(&theme.surface);
+    let border = parse_hex_color(&theme.border);
+    let text = parse_hex_color(&theme.text);
+    let accent = parse_hex_color(&theme.accent);
+    let accent_text = parse_hex_color(&theme.accent_text);
+    let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
+    let r = (theme.corner_radius as f32).min(bar.height() / 2.0);
+    painter.rect_filled(bar, r, bg);
+    painter.rect_stroke(bar, r, Stroke::new(1.0_f32, border));
+    let padding = theme.padding as f32;
+    let gap = theme.item_gap as f32;
+    let (_, item_w) = dock_metrics(bar_w, theme, items.len());
+    let inner_h = (bar.height() - 2.0 * padding).max(8.0);
+    let item_r = (r - padding * 0.5).max(0.0);
+    for (i, label) in items.iter().enumerate() {
+        let x = padding + i as f32 * (item_w + gap);
+        let rect = Rect::from_min_size(Pos2::new(x, padding), Vec2::new(item_w, inner_h));
+        let sel = i == selected;
+        painter.rect_filled(rect, item_r, if sel { accent } else { surface });
+        let p = painter.with_clip_rect(rect.shrink2(Vec2::new(2.0, 0.0)));
         p.text(
-            Pos2::new(header.min.x, header.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(12.0),
-            text,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(theme.font_size as f32),
+            if sel { accent_text } else { text },
         );
-        painter.rect_filled(pad_rect, 5.0, surface);
-        painter.rect_stroke(pad_rect, 5.0, Stroke::new(1.0_f32, border));
-        for zone in data.zones.values() {
-            let rect = Rect::from_min_max(
-                Pos2::new(
-                    pad_rect.min.x + zone.x as f32 * pad_rect.width(),
-                    pad_rect.min.y + zone.y as f32 * pad_rect.height(),
-                ),
-                Pos2::new(
-                    pad_rect.min.x + (zone.x + zone.w) as f32 * pad_rect.width(),
-                    pad_rect.min.y + (zone.y + zone.h) as f32 * pad_rect.height(),
-                ),
+    }
+}
+
+fn paint_axis(
+    ctx: &Context,
+    theme: &HudConfig,
+    label: &str,
+    value: f64,
+    value_pct: f64,
+    bar_w: f32,
+    bar_h: f32,
+) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("popup")));
+    let bg = parse_hex_color(&theme.background);
+    let surface = parse_hex_color(&theme.surface);
+    let border = parse_hex_color(&theme.border);
+    let text = parse_hex_color(&theme.text);
+    let accent = parse_hex_color(&theme.accent);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
+    let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
+    painter.rect_filled(rect, r, bg);
+    painter.rect_stroke(rect, r, Stroke::new(1.0_f32, border));
+    let padding = theme.padding as f32;
+    let track = rect.shrink2(Vec2::new(padding, padding));
+    let tr = (r - padding).max(2.0);
+    painter.rect_filled(track, tr, surface);
+    painter.rect_stroke(track, tr, Stroke::new(1.0_f32, border));
+    let frac = (value as f32).clamp(0.0, 1.0);
+    let mut fill = track;
+    fill.set_width((track.width() * frac).max(if frac > 0.0 { 2.0 } else { 0.0 }));
+    if fill.width() > 0.0 {
+        painter.rect_filled(fill, tr, accent);
+    }
+    let p = painter.with_clip_rect(track.shrink2(Vec2::new(8.0, 0.0)));
+    p.text(
+        Pos2::new(track.min.x + 8.0, track.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(theme.font_size as f32),
+        text,
+    );
+    p.text(
+        Pos2::new(track.max.x - 8.0, track.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{}%", value_pct.round() as i32),
+        FontId::proportional(theme.font_size as f32),
+        text,
+    );
+}
+
+fn paint_pad_map(ctx: &Context, theme: &HudConfig, data: &PadMapData, layout: &PadMapLayout) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("map")));
+    let bg = parse_hex_color(&theme.background);
+    let surface = parse_hex_color(&theme.surface);
+    let border = parse_hex_color(&theme.border);
+    let text = parse_hex_color(&theme.text);
+    let accent = parse_hex_color(&theme.accent);
+    let accent_text = parse_hex_color(&theme.accent_text);
+    let card = Rect::from_min_size(Pos2::ZERO, Vec2::new(layout.card_w, layout.card_h));
+    painter.rect_filled(card, 10.0, bg);
+    painter.rect_stroke(card, 10.0, Stroke::new(1.0_f32, border));
+    let title = if data.paused {
+        format!("{} (Paused)", data.device)
+    } else {
+        data.device.clone()
+    };
+    let p = painter.with_clip_rect(layout.header);
+    p.text(
+        Pos2::new(layout.header.min.x, layout.header.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.0),
+        text,
+    );
+    let pad_rect = layout.pad;
+    painter.rect_filled(pad_rect, 5.0, surface);
+    painter.rect_stroke(pad_rect, 5.0, Stroke::new(1.0_f32, border));
+    for zone in data.zones.values() {
+        let rect = Rect::from_min_max(
+            Pos2::new(
+                pad_rect.min.x + zone.x as f32 * pad_rect.width(),
+                pad_rect.min.y + zone.y as f32 * pad_rect.height(),
+            ),
+            Pos2::new(
+                pad_rect.min.x + (zone.x + zone.w) as f32 * pad_rect.width(),
+                pad_rect.min.y + (zone.y + zone.h) as f32 * pad_rect.height(),
+            ),
+        );
+        let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 60);
+        painter.rect_filled(rect, 2.0, fill);
+        painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, accent));
+        if rect.width() >= 24.0 && rect.height() >= 12.0 {
+            let p = painter.with_clip_rect(rect);
+            p.text(
+                rect.min + Vec2::new(3.0, 2.0),
+                Align2::LEFT_TOP,
+                &zone.name,
+                FontId::proportional(9.0),
+                text,
             );
-            let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 60);
-            painter.rect_filled(rect, 2.0, fill);
-            painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, accent));
-            if rect.width() >= 24.0 && rect.height() >= 12.0 {
-                let p = painter.with_clip_rect(rect);
-                p.text(
-                    rect.min + Vec2::new(3.0, 2.0),
-                    Align2::LEFT_TOP,
-                    &zone.name,
-                    FontId::proportional(9.0),
-                    text,
-                );
-            }
         }
-        for (x, y) in &data.contacts {
-            let c = Pos2::new(
-                pad_rect.min.x + *x as f32 * pad_rect.width(),
-                pad_rect.min.y + *y as f32 * pad_rect.height(),
-            );
-            painter.circle_filled(c, 4.0, accent_text);
-            painter.circle_stroke(c, 4.0, Stroke::new(1.0_f32, text));
-        }
+    }
+    for (x, y) in &data.contacts {
+        let c = Pos2::new(
+            pad_rect.min.x + *x as f32 * pad_rect.width(),
+            pad_rect.min.y + *y as f32 * pad_rect.height(),
+        );
+        painter.circle_filled(c, 4.0, accent_text);
+        painter.circle_stroke(c, 4.0, Stroke::new(1.0_f32, text));
     }
 }
 
 // ---------------------------------------------------------------------------
-// Runtime window + lazy GL
+// Runtime windows + lazy GL (one EGL context/painter per tight window)
 // ---------------------------------------------------------------------------
 
 struct HudGl {
@@ -373,15 +406,17 @@ struct HudGl {
 }
 
 impl HudGl {
-    fn new(window_id: u32, visual_id: Visualid) -> Result<Self, String> {
-        let mut egl = EglContext::new(window_id, visual_id, false)?;
-        let get_string_ptr = egl.proc_address("glGetString");
-        let renderer = unsafe {
-            if get_string_ptr.is_null() {
+    /// # Safety
+    /// The EGL context must be current on the calling thread.
+    unsafe fn new(window_id: u32, visual_id: Visualid) -> Result<Self, String> {
+        unsafe {
+            let mut egl = EglContext::new(window_id, visual_id, false)?;
+            let ptr = egl.proc_address("glGetString");
+            let renderer = if ptr.is_null() {
                 String::new()
             } else {
                 type GlGetString = unsafe extern "system" fn(u32) -> *const i8;
-                let f: GlGetString = std::mem::transmute(get_string_ptr);
+                let f: GlGetString = std::mem::transmute(ptr);
                 let p = f(glow::RENDERER);
                 if p.is_null() {
                     String::new()
@@ -390,61 +425,28 @@ impl HudGl {
                         .to_string_lossy()
                         .to_ascii_lowercase()
                 }
+            };
+            let allow_sw = std::env::var("TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL")
+                .ok()
+                .as_deref()
+                == Some("1");
+            if (renderer.contains("llvmpipe")
+                || renderer.contains("softpipe")
+                || renderer.contains("swrast"))
+                && !allow_sw
+            {
+                egl.close();
+                return Err(format!(
+                    "software GL renderer {renderer:?} rejected for HUD (set TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1 only for tests)"
+                ));
             }
-        };
-        let allow_sw = std::env::var("TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL")
-            .ok()
-            .as_deref()
-            == Some("1");
-        if (renderer.contains("llvmpipe")
-            || renderer.contains("softpipe")
-            || renderer.contains("swrast"))
-            && !allow_sw
-        {
-            egl.close();
-            return Err(format!(
-                "software GL renderer {renderer:?} rejected for HUD (set TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1 only for tests)"
-            ));
-        }
-        let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
+            let gl = glow::Context::from_loader_function(|name| {
                 let c = std::ffi::CString::new(name).map_err(|_| ()).unwrap();
                 egl.proc_address(c.to_str().unwrap_or("")) as *const _
-            })
-        };
-        let painter = unsafe { EguiPainter::new(&gl)? };
-        Ok(Self { egl, gl, painter })
-    }
-    fn paint(
-        &mut self,
-        egui_ctx: &Context,
-        model: &HudModel,
-        window: &OverlayWindow,
-    ) -> Result<(), String> {
-        self.egl.make_current()?;
-        let w = window.width() as f32;
-        let h = window.height() as f32;
-        let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
-            ..Default::default()
-        };
-        let FullOutput {
-            shapes,
-            textures_delta,
-            ..
-        } = egui_ctx.run(raw, |ctx| paint_ui(ctx, model, w, h));
-        let prims = egui_ctx.tessellate(shapes, 1.0);
-        unsafe {
-            self.painter.paint(
-                &self.gl,
-                [window.width() as u32, window.height() as u32],
-                1.0,
-                &prims,
-                &textures_delta,
-            );
+            });
+            let painter = EguiPainter::new(&gl)?;
+            Ok(Self { egl, gl, painter })
         }
-        self.egl.swap_buffers()?;
-        Ok(())
     }
 }
 
@@ -457,75 +459,99 @@ impl Drop for HudGl {
     }
 }
 
-pub struct Hud {
+struct Surface {
     window: OverlayWindow,
     egui_ctx: Context,
-    model: HudModel,
     gl: Option<HudGl>,
     dirty: bool,
     painted: bool,
+    // Last geometry (monitor-local x, y, width, height) to detect changes.
+    geometry: Option<(u16, u16, u16, u16)>,
 }
 
-impl Hud {
-    pub fn new(theme: HudConfig) -> Result<Self, String> {
-        let window = OverlayWindow::new()?;
-        let egui_ctx = Context::default();
+impl Surface {
+    fn new() -> Result<Self, String> {
         Ok(Self {
-            window,
-            egui_ctx,
-            model: HudModel::new(theme),
+            window: OverlayWindow::new()?,
+            egui_ctx: Context::default(),
             gl: None,
             dirty: true,
             painted: false,
+            geometry: None,
         })
     }
 
-    pub fn raw_fd(&self) -> std::os::fd::RawFd {
-        self.window.raw_fd()
+    fn hide(&mut self) -> Result<(), String> {
+        if self.window.is_mapped() {
+            self.window.hide()?;
+        }
+        self.geometry = None;
+        self.painted = false;
+        self.dirty = true;
+        Ok(())
     }
 
-    pub fn has_visible_popup(&self) -> bool {
-        self.model.popup.is_some()
-    }
-
-    pub fn window_id(&self) -> u32 {
-        self.window.window()
-    }
-
-    pub fn window_mapped(&self) -> bool {
-        self.window.is_mapped()
-    }
-
-    pub fn apply_outputs(&mut self, outputs: &[Output], config: &Config) {
-        if self.model.apply_outputs(outputs, config) {
+    fn prepare(&mut self, x: u16, y: u16, w: u16, h: u16) -> Result<(), String> {
+        let changed = self.window.set_geometry(x, y, w, h)?;
+        if changed || self.geometry != Some((x, y, w, h)) {
+            self.geometry = Some((x, y, w, h));
             self.dirty = true;
             self.painted = false;
         }
-    }
-
-    pub fn set_theme(&mut self, theme: HudConfig) {
-        if self.model.theme != theme {
-            self.model.theme = theme;
-            self.dirty = true;
+        if !self.window.is_mapped() {
+            self.window.show()?;
             self.painted = false;
-        }
-    }
-
-    pub fn set_pad_map(&mut self, data: Option<PadMapData>) {
-        if self.model.set_pad_map(data) {
             self.dirty = true;
-            self.painted = false;
         }
+        Ok(())
     }
 
-    pub fn clear_popup(&mut self) {
-        if self.model.popup.take().is_some() {
-            self.dirty = true;
-            self.painted = false;
+    fn paint(
+        &mut self,
+        w: u16,
+        h: u16,
+        draw: impl FnOnce(&Context, f32, f32),
+    ) -> Result<(), String> {
+        if let Some(gl) = self.gl.as_mut() {
+            gl.egl.make_current()?;
+        } else {
+            let gl = unsafe { HudGl::new(self.window.window(), self.window.visual_id())? };
+            self.gl = Some(gl);
         }
+        let gl = self.gl.as_mut().unwrap();
+        gl.egl.make_current()?;
+        let (wf, hf) = (f32::from(w), f32::from(h));
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(wf, hf))),
+            ..Default::default()
+        };
+        let mut draw = Some(draw);
+        let FullOutput {
+            shapes,
+            textures_delta,
+            ..
+        } = self.egui_ctx.run(raw, |ctx| {
+            if let Some(f) = draw.take() {
+                f(ctx, wf, hf);
+            }
+        });
+        let prims = self.egui_ctx.tessellate(shapes, 1.0);
+        unsafe {
+            gl.painter.paint(
+                &gl.gl,
+                [u32::from(w), u32::from(h)],
+                1.0,
+                &prims,
+                &textures_delta,
+            );
+        }
+        gl.egl.swap_buffers()?;
+        self.dirty = false;
+        self.painted = true;
+        Ok(())
     }
 
-    pub fn process_events(&mut self) {
+    fn process_events(&mut self) {
         let ev = self.window.process_events();
         if ev.expose && self.window.is_mapped() {
             self.dirty = true;
@@ -535,34 +561,193 @@ impl Hud {
             let _ = self.window.raise();
         }
     }
+}
 
-    /// Map/unmap according to visibility and paint only when something changed.
+pub struct Hud {
+    popup: Surface,
+    map: Surface,
+    model: HudModel,
+    popup_dirty: bool,
+    map_dirty: bool,
+}
+
+impl Hud {
+    pub fn new(theme: HudConfig) -> Result<Self, String> {
+        Ok(Self {
+            popup: Surface::new()?,
+            map: Surface::new()?,
+            model: HudModel::new(theme),
+            popup_dirty: true,
+            map_dirty: true,
+        })
+    }
+
+    pub fn raw_fds(&self) -> Vec<RawFd> {
+        vec![self.popup.window.raw_fd(), self.map.window.raw_fd()]
+    }
+
+    pub fn popup_window_id(&self) -> u32 {
+        self.popup.window.window()
+    }
+
+    pub fn map_window_id(&self) -> u32 {
+        self.map.window.window()
+    }
+
+    pub fn popup_mapped(&self) -> bool {
+        self.popup.window.is_mapped()
+    }
+
+    pub fn map_mapped(&self) -> bool {
+        self.map.window.is_mapped()
+    }
+
+    pub fn has_visible_popup(&self) -> bool {
+        self.model.popup.is_some()
+    }
+
+    pub fn apply_outputs(&mut self, outputs: &[Output], config: &Config) {
+        if self.model.apply_outputs(outputs, config) {
+            self.popup_dirty = true;
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: HudConfig) {
+        if self.model.theme != theme {
+            self.model.theme = theme;
+            self.popup_dirty = true;
+            self.map_dirty = true;
+        }
+    }
+
+    pub fn set_pad_map(&mut self, data: Option<PadMapData>) {
+        if self.model.set_pad_map(data) {
+            self.map_dirty = true;
+        }
+    }
+
+    pub fn clear_popup(&mut self) {
+        if self.model.popup.take().is_some() {
+            self.popup_dirty = true;
+        }
+    }
+
+    pub fn process_events(&mut self) {
+        self.popup.process_events();
+        self.map.process_events();
+    }
+
+    /// Map/unmap each tight overlay independently and paint only when its model changed.
     pub fn sync(&mut self) -> Result<(), String> {
-        if !self.model.is_visible() {
-            if self.window.is_mapped() {
-                self.window.hide()?;
+        let (mon_w, mon_h) = self.popup.window.monitor_size();
+        let (mon_wf, mon_hf) = (f32::from(mon_w), f32::from(mon_h));
+
+        // Top-centre popup: dock or axis slider.
+        match &self.model.popup {
+            Some(Popup::Dock { items, selected }) => {
+                let (w, _) = dock_metrics(mon_wf, &self.model.theme, items.len());
+                let h = self.model.theme.item_height as f32;
+                let (x, y) = popup_origin(mon_wf, w, &self.model.theme);
+                let (wu, hu) = (
+                    w.round().clamp(1.0, u16::MAX as f32) as u16,
+                    h.round().clamp(1.0, u16::MAX as f32) as u16,
+                );
+                self.popup.prepare(x, y, wu, hu)?;
+                if self.popup_dirty || !self.popup.painted {
+                    let (items, selected, theme) =
+                        (items.clone(), *selected, self.model.theme.clone());
+                    self.popup.paint(wu, hu, move |ctx, wf, hf| {
+                        paint_dock(ctx, &theme, &items, selected, wf, hf)
+                    })?;
+                    self.popup_dirty = false;
+                }
             }
-            self.painted = false;
-            self.dirty = false;
-            return Ok(());
+            Some(Popup::Axis {
+                label,
+                value,
+                value_pct,
+            }) => {
+                let (w, h) = axis_metrics(mon_wf, &self.model.theme);
+                let (x, y) = popup_origin(mon_wf, w, &self.model.theme);
+                let (wu, hu) = (
+                    w.round().clamp(1.0, u16::MAX as f32) as u16,
+                    h.round().clamp(1.0, u16::MAX as f32) as u16,
+                );
+                self.popup.prepare(x, y, wu, hu)?;
+                if self.popup_dirty || !self.popup.painted {
+                    let (label, value, value_pct, theme) =
+                        (label.clone(), *value, *value_pct, self.model.theme.clone());
+                    self.popup.paint(wu, hu, move |ctx, wf, hf| {
+                        paint_axis(ctx, &theme, &label, value, value_pct, wf, hf)
+                    })?;
+                    self.popup_dirty = false;
+                }
+            }
+            None => {
+                if self.popup.window.is_mapped() {
+                    self.popup.hide()?;
+                }
+                self.popup_dirty = true;
+            }
         }
-        if !self.window.is_mapped() {
-            self.window.show()?;
-            self.dirty = true;
-            self.painted = false;
+
+        // Top-right pad map (tight card window).
+        match &self.model.pad_map {
+            Some(data) => {
+                let layout = pad_map_layout(mon_wf, mon_hf, data);
+                let (x, y) = map_origin(mon_wf, layout.card_w);
+                let (wu, hu) = (
+                    layout.card_w.round().clamp(1.0, u16::MAX as f32) as u16,
+                    layout.card_h.round().clamp(1.0, u16::MAX as f32) as u16,
+                );
+                self.map.prepare(x, y, wu, hu)?;
+                if self.map_dirty || !self.map.painted {
+                    let (data, theme) = (data.clone(), self.model.theme.clone());
+                    self.map.paint(wu, hu, move |ctx, wf, hf| {
+                        paint_pad_map_local(ctx, &theme, &data, wf, hf)
+                    })?;
+                    self.map_dirty = false;
+                }
+            }
+            None => {
+                if self.map.window.is_mapped() {
+                    self.map.hide()?;
+                }
+                self.map_dirty = true;
+            }
         }
-        if !self.dirty && self.painted {
-            return Ok(());
-        }
-        if self.gl.is_none() {
-            self.gl = Some(HudGl::new(self.window.window(), self.window.visual_id())?);
-        }
-        let gl = self.gl.as_mut().unwrap();
-        gl.paint(&self.egui_ctx, &self.model, &self.window)?;
-        self.dirty = false;
-        self.painted = true;
         Ok(())
     }
+}
+
+/// Paint the pad map card at local origin (0,0); layout is derived from the card size
+/// recorded when the window geometry was computed.
+fn paint_pad_map_local(
+    ctx: &Context,
+    theme: &HudConfig,
+    data: &PadMapData,
+    card_w: f32,
+    card_h: f32,
+) {
+    let pad_pad = 8.0f32;
+    let header_h = 22.0f32;
+    let pad_w = (card_w - 2.0 * pad_pad).max(1.0);
+    let pad_h = (card_h - header_h - 2.0 * pad_pad - 4.0).max(1.0);
+    let header = Rect::from_min_size(
+        Pos2::new(pad_pad, pad_pad - 2.0),
+        Vec2::new(pad_w, header_h),
+    );
+    let pad = Rect::from_min_size(
+        Pos2::new(pad_pad, header.max.y + 2.0),
+        Vec2::new(pad_w, pad_h),
+    );
+    let layout = PadMapLayout {
+        card_w,
+        card_h,
+        header,
+        pad,
+    };
+    paint_pad_map(ctx, theme, data, &layout);
 }
 
 #[cfg(test)]
@@ -575,30 +760,26 @@ mod tests {
     }
 
     #[test]
-    fn layout_geometry_matches_spec() {
-        let (bar, item_w) = dock_layout(1920.0, &hud(), 3);
-        // 2*10 + 3*132 + 2*8 = 432
-        assert!((bar.width() - 432.0).abs() < 1e-3);
-        assert!((bar.min.x - (1920.0 - 432.0) / 2.0).abs() < 1e-3);
-        assert_eq!(bar.min.y, 16.0);
-        assert_eq!(bar.height(), 44.0);
+    fn tight_dock_axis_and_origin_geometry() {
+        let (bar_w, item_w) = dock_metrics(1920.0, &hud(), 3);
+        // 2*10 + 3*132 + 2*8 = 432; tight window is exactly the bar size.
+        assert!((bar_w - 432.0).abs() < 1e-3);
         assert_eq!(item_w, 132.0);
-        // Overflow shrinks items to fit within monitor minus 2*margin_top.
-        let (bar12, iw12) = dock_layout(800.0, &hud(), 12);
-        assert!(bar12.width() <= 800.0 - 32.0 + 1e-3);
+        assert_eq!(popup_origin(1920.0, bar_w, &hud()), (744, 16));
+        let (bar12, iw12) = dock_metrics(800.0, &hud(), 12);
+        assert!(bar12 <= 800.0 - 32.0 + 1e-3);
         assert!(iw12 < 132.0 && iw12 > 8.0);
-        assert!((bar12.width() - (20.0 + 12.0 * iw12 + 11.0 * 8.0)).abs() < 1e-3);
-        // Axis popup width = 3*132+2*8 = 412, centered, clamped on narrow screens.
-        let ax = axis_layout(1920.0, &hud());
-        assert_eq!(ax.width(), 412.0);
-        assert!((ax.min.x - (1920.0 - 412.0) / 2.0).abs() < 1e-3);
-        let axn = axis_layout(300.0, &hud());
-        assert_eq!(axn.width(), 300.0 - 32.0);
-        assert!(axn.min.x >= 16.0 - 1e-3);
+        assert!((bar12 - (20.0 + 12.0 * iw12 + 11.0 * 8.0)).abs() < 1e-3);
+        let (ax_w, ax_h) = axis_metrics(1920.0, &hud());
+        assert_eq!((ax_w, ax_h), (412.0, 44.0));
+        assert_eq!(popup_origin(1920.0, ax_w, &hud()), (754, 16));
+        let (axn, _) = axis_metrics(300.0, &hud());
+        assert_eq!(axn, 300.0 - 32.0);
+        assert_eq!(popup_origin(300.0, axn, &hud()).0, 16);
     }
 
     #[test]
-    fn pad_map_layout_preserves_aspect_and_fits() {
+    fn pad_map_layout_is_tight_and_right_aligned() {
         let data = PadMapData {
             device: "Pad".into(),
             width_mm: 100.0,
@@ -607,28 +788,30 @@ mod tests {
             contacts: vec![],
             paused: false,
         };
-        let (card, pad, header) = pad_map_layout(1920.0, 320.0, &data);
-        assert_eq!(pad.width(), 240.0);
-        assert!((pad.height() - 168.0).abs() < 1e-3);
-        assert!((card.max.x - (1920.0 - 20.0)).abs() < 1e-3);
-        assert!(card.min.y >= 0.0 && card.max.y <= 320.0);
-        assert!(header.min.y < pad.min.y);
-        // Very tall pad shrinks to fit available height.
+        let layout = pad_map_layout(1920.0, 1080.0, &data);
+        assert_eq!(layout.pad.width(), 240.0);
+        assert!((layout.pad.height() - 168.0).abs() < 1e-3);
+        // card = pad (240x168) + 2*8 horizontal + header 22 + 2*8 + 4 vertical.
+        assert_eq!(layout.card_w, 256.0);
+        assert_eq!(layout.card_h, 210.0);
+        assert_eq!(map_origin(1920.0, layout.card_w), (1644, 20));
+        assert!(layout.header.min.y < layout.pad.min.y && layout.pad.max.y <= layout.card_h);
+        // Very tall pad shrinks to fit available monitor height.
         let tall = PadMapData {
             width_mm: 50.0,
             height_mm: 50.0,
             ..data.clone()
         };
-        let (c2, p2, _) = pad_map_layout(1920.0, 110.0, &tall);
-        assert!(c2.max.y <= 110.0 + 1e-3 && p2.width() > 0.0);
-        // Very wide pad scales down width to fit height and stays clamped.
+        let l2 = pad_map_layout(1920.0, 320.0, &tall);
+        assert!(l2.card_h <= 320.0 - 2.0 * MAP_MARGIN + 1e-3);
+        // Very wide pad keeps a positive width within the card.
         let wide = PadMapData {
             width_mm: 10.0,
             height_mm: 500.0,
             ..data
         };
-        let (c3, p3, _) = pad_map_layout(1920.0, 320.0, &wide);
-        assert!(c3.max.y <= 320.0 + 1e-3 && p3.width() > 0.0);
+        let l3 = pad_map_layout(1920.0, 1080.0, &wide);
+        assert!(l3.pad.width() > 0.0 && l3.card_w <= 256.0 + 1e-3);
     }
 
     #[test]
@@ -662,7 +845,10 @@ mod tests {
         ));
         assert!(m.popup.is_none() && !m.is_visible());
 
-        let cfg_axis = Config::parse("[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='seek'\nzone='bottom'\naxis='x'\nfingers=1\nmode='absolute'\nlabel='Seek'\noverlay=true\ncommand='x'\n").unwrap();
+        let cfg_axis = Config::parse(
+            "[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='seek'\nzone='bottom'\naxis='x'\nfingers=1\nmode='absolute'\nlabel='Seek'\noverlay=true\ncommand='x'\n",
+        )
+        .unwrap();
         let mut a = HudModel::new(cfg_axis.hud.clone());
         a.apply_outputs(
             &[Output::AxisOpened {
@@ -696,8 +882,11 @@ mod tests {
         );
         a.apply_outputs(&[Output::AxisClosed { axis: 0 }], &cfg_axis);
         assert!(a.popup.is_none());
-        // Axis without overlay does not create a popup.
-        let cfg_no = Config::parse("[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='scroll'\nzone='bottom'\naxis='x'\nfingers=1\nmode='relative'\ncommand='x'\n").unwrap();
+
+        let cfg_no = Config::parse(
+            "[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='scroll'\nzone='bottom'\naxis='x'\nfingers=1\nmode='relative'\ncommand='x'\n",
+        )
+        .unwrap();
         let mut n = HudModel::new(cfg_no.hud.clone());
         n.apply_outputs(
             &[Output::AxisOpened {
