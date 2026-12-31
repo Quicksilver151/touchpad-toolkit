@@ -1,9 +1,11 @@
 # PLAN.md — Touchpad Toolkit
 
-**Status:** Program specification (MVP + post-MVP scope). Phases 0–3 are implemented
-(Phase 3 session-level lifecycle verification and some Phase 4 QA are pending environment
-access). Phase 5 settings-window code is implemented and smoke-verified on private Xvfb;
-interactive/budget/real-desktop verification remains open. Phases 6–8 are post-MVP. This file owns
+**Status:** Program specification (MVP + post-MVP scope). Phases 0–3 are implemented and
+private-Xvfb verified, including the full daemon HUD/tray/settings-window lifecycle;
+Phase 4 pause/reload/tray lifecycle is verified on private Xvfb, while real-GPU budgets/
+soak and real-desktop QA remain open. Phase 5 settings-window code is implemented and
+smoke/unit verified; interactive edit-flow, budget/version gate, and final MVP sign-off
+remain open. Phases 6–8 are post-MVP. This file owns
 behavior and design decisions; task ordering and verification evidence live in
 `ROADMAP.md`; working rules for agents live in `AGENTS.md`.
 
