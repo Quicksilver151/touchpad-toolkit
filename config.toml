@@ -62,13 +62,15 @@ item_height = 44.0
 item_gap = 8.0
 padding = 10.0
 margin_top = 16.0
+pad_map_x = 1.0        # pad-map card position, 0=left/top .. 1=right/bottom (20 px inset)
+pad_map_y = 0.0
 corner_radius = 12.0
 font_size = 15.0
 background = "#1e1e2e"
 surface = "#313244"
 border = "#45475a"
 text = "#cdd6f4"
-accent = "#89b4fa"
+accent = "#b4befe"
 accent_text = "#1e1e2e"
 
 # ---------------------------------------------------------------------------

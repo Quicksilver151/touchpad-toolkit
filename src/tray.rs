@@ -43,7 +43,7 @@ impl Tray {
     }
 }
 
-/// Deterministic 32x32 RGBA touchpad glyph: rounded slate pad with accent dots.
+/// Deterministic 32x32 RGBA touchpad glyph: rounded slate pad with lavender accent dots.
 pub fn tray_icon_rgba() -> Vec<u8> {
     const W: usize = ICON_SIZE as usize;
     const H: usize = ICON_SIZE as usize;
@@ -62,7 +62,7 @@ pub fn tray_icon_rgba() -> Vec<u8> {
                 continue;
             }
             if edge {
-                put(x, y, [0x89, 0xb4, 0xfa], 220);
+                put(x, y, [0xb4, 0xbe, 0xfe], 220);
             } else {
                 put(x, y, [0x31, 0x32, 0x44], 235);
             }
@@ -119,7 +119,7 @@ mod platform {
     const BG: [u8; 3] = [0x1e, 0x1e, 0x2e];
     const BORDER: [u8; 3] = [0x45, 0x47, 0x5a];
     const HOVER: [u8; 3] = [0x31, 0x32, 0x44];
-    const ACCENT: [u8; 3] = [0x89, 0xb4, 0xfa];
+    const ACCENT: [u8; 3] = [0xb4, 0xbe, 0xfe];
     const TEXT: [u8; 3] = [0xcd, 0xd6, 0xf4];
     const SEP: [u8; 3] = [0x45, 0x47, 0x5a];
 
@@ -753,7 +753,6 @@ mod tests {
         let pixels = rgba.as_chunks::<4>().0;
         assert!(pixels.iter().any(|pixel| pixel[3] == 0));
         assert!(pixels.iter().any(|pixel| pixel[3] == 255));
-        assert!(pixels.iter().any(|p| p[..3] == [0x89, 0xb4, 0xfa]));
         assert!(pixels.iter().any(|p| p[..3] == [0xb4, 0xbe, 0xfe]));
         assert!(pixels.iter().any(|p| p[..3] == [0xcd, 0xd6, 0xf4]));
     }

@@ -103,6 +103,8 @@ pub struct HudConfig {
     pub item_gap: f64,
     pub padding: f64,
     pub margin_top: f64,
+    pub pad_map_x: f64,
+    pub pad_map_y: f64,
     pub corner_radius: f64,
     pub font_size: f64,
     pub background: String,
@@ -121,13 +123,15 @@ impl Default for HudConfig {
             item_gap: 8.0,
             padding: 10.0,
             margin_top: 16.0,
+            pad_map_x: 1.0,
+            pad_map_y: 0.0,
             corner_radius: 12.0,
             font_size: 15.0,
             background: "#1e1e2e".into(),
             surface: "#313244".into(),
             border: "#45475a".into(),
             text: "#cdd6f4".into(),
-            accent: "#89b4fa".into(),
+            accent: "#b4befe".into(),
             accent_text: "#1e1e2e".into(),
         }
     }
@@ -313,6 +317,8 @@ struct RawHud {
     item_gap: f64,
     padding: f64,
     margin_top: f64,
+    pad_map_x: f64,
+    pad_map_y: f64,
     corner_radius: f64,
     font_size: f64,
     background: String,
@@ -331,13 +337,15 @@ impl Default for RawHud {
             item_gap: 8.0,
             padding: 10.0,
             margin_top: 16.0,
+            pad_map_x: 1.0,
+            pad_map_y: 0.0,
             corner_radius: 12.0,
             font_size: 15.0,
             background: "#1e1e2e".into(),
             surface: "#313244".into(),
             border: "#45475a".into(),
             text: "#cdd6f4".into(),
-            accent: "#89b4fa".into(),
+            accent: "#b4befe".into(),
             accent_text: "#1e1e2e".into(),
         }
     }
@@ -598,6 +606,8 @@ impl Config {
                 item_gap: self.hud.item_gap,
                 padding: self.hud.padding,
                 margin_top: self.hud.margin_top,
+                pad_map_x: self.hud.pad_map_x,
+                pad_map_y: self.hud.pad_map_y,
                 corner_radius: self.hud.corner_radius,
                 font_size: self.hud.font_size,
                 background: self.hud.background.clone(),
@@ -802,6 +812,8 @@ impl Config {
             item_gap: finite_range("hud.item_gap", h.item_gap, 0.0, 64.0)?,
             padding: finite_range("hud.padding", h.padding, 0.0, 64.0)?,
             margin_top: finite_range("hud.margin_top", h.margin_top, 0.0, 400.0)?,
+            pad_map_x: finite_range("hud.pad_map_x", h.pad_map_x, 0.0, 1.0)?,
+            pad_map_y: finite_range("hud.pad_map_y", h.pad_map_y, 0.0, 1.0)?,
             corner_radius: finite_range("hud.corner_radius", h.corner_radius, 0.0, 64.0)?,
             font_size: finite_range("hud.font_size", h.font_size, 9.0, 48.0)?,
             background: validate_color("hud.background", &h.background)?,
@@ -1137,6 +1149,26 @@ mod tests {
     impl BindingGesture for Binding {
         fn gesture(&self) -> Gesture {
             self.trigger.gesture
+        }
+    }
+
+    #[test]
+    fn hud_pad_map_position_validation_and_lavender_default() {
+        let c = Config::parse(Config::template()).unwrap();
+        assert_eq!((c.hud.pad_map_x, c.hud.pad_map_y), (1.0, 0.0));
+        assert_eq!(c.hud.accent, "#b4befe");
+        let c = Config::parse("[hud]\npad_map_x = 0.25\npad_map_y = 0.75\n").unwrap();
+        assert_eq!((c.hud.pad_map_x, c.hud.pad_map_y), (0.25, 0.75));
+        for bad in [
+            "pad_map_x = -0.1",
+            "pad_map_x = 1.1",
+            "pad_map_y = 2.0",
+            "pad_map_y = nan",
+        ] {
+            let err = Config::parse(&format!("[hud]\n{bad}\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("pad_map"), "{bad}: {err}");
         }
     }
 
