@@ -21,13 +21,18 @@ fn map_state(conn: &RustConnection, win: u32) -> MapState {
         .unwrap()
         .map_state
 }
-fn input_shape_empty(conn: &RustConnection, win: u32) -> bool {
+fn input_shape(conn: &RustConnection, win: u32) -> Vec<(i16, i16, u16, u16)> {
     conn.shape_get_rectangles(win, shape::SK::INPUT)
         .unwrap()
         .reply()
         .unwrap()
         .rectangles
-        .is_empty()
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect()
+}
+fn input_shape_empty(conn: &RustConnection, win: u32) -> bool {
+    input_shape(conn, win).is_empty()
 }
 fn geometry(conn: &RustConnection, win: u32) -> (i16, i16, u16, u16) {
     let g = conn.get_geometry(win).unwrap().reply().unwrap();
@@ -169,13 +174,53 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
         (1644, 20, 256, 210),
         "pad map card must be exactly 256x210 at top-right"
     );
-    assert!(input_shape_empty(&conn, map_win));
+    assert_eq!(
+        input_shape(&conn, map_win),
+        vec![(0, 0, 256, 210)],
+        "pad-map card accepts pointer drags across its tight card only"
+    );
     std::thread::sleep(std::time::Duration::from_millis(80));
     let map_img = image(&conn, map_win, 0, 0, 256, 210);
     assert!(
         nonzero(&map_img) > 1000,
         "pad map should paint its tight card"
     );
+
+    // Drag the pad map with real pointer events (xdotool on the private Xvfb display):
+    // 1700,100 -> 1100,400 = delta (-600, +300), moving the card from (1644,20) to
+    // (1044,320) and producing a normalized position on release.
+    let status = std::process::Command::new("xdotool")
+        .args([
+            "mousemove",
+            "--sync",
+            "1700",
+            "100",
+            "mousedown",
+            "1",
+            "mousemove",
+            "--sync",
+            "1100",
+            "400",
+            "mouseup",
+            "1",
+        ])
+        .status()
+        .expect("run xdotool drag");
+    assert!(status.success(), "xdotool drag failed: {status}");
+    hud.process_events();
+    hud.sync().unwrap();
+    assert_eq!(
+        geometry(&conn, map_win),
+        (1044, 320, 256, 210),
+        "pad map should follow the drag delta"
+    );
+    let (nx, ny) = hud
+        .take_map_settled()
+        .expect("drag release settles a normalized pad-map position");
+    assert!((nx - 1024.0 / 1624.0).abs() < 1e-3, "nx={nx}");
+    assert!((ny - 300.0 / 830.0).abs() < 1e-3, "ny={ny}");
+    assert_eq!(input_shape(&conn, map_win), vec![(0, 0, 256, 210)]);
+
     hud.set_pad_map(None);
     hud.sync().unwrap();
     assert_eq!(map_state(&conn, map_win), MapState::UNMAPPED);

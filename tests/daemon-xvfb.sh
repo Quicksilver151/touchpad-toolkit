@@ -32,6 +32,7 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1
 export XDG_RUNTIME_DIR="$tmp/runtime"
 mkdir -p "$XDG_RUNTIME_DIR"
+cp config.toml "$tmp/config.toml"
 
 # Fake XEmbed tray owner at root (0,0): icon docks at (4,4), 24x24.
 sed -n '/^cat > "\$tmp\/fake_tray.c" <<'"'"'C'"'"'/,/^C$/p' tests/tray-xvfb.sh | sed '1d;$d' > "$tmp/fake_tray.c"
@@ -41,7 +42,7 @@ owner_pid=$!
 for _ in $(seq 1 80); do grep -q READY "$tmp/tray.out" && break; sleep 0.05; done
 grep -q READY "$tmp/tray.out" || { echo "fake tray not ready" >&2; exit 1; }
 
-"$BIN" --config config.toml run --dry-run >"$tmp/app.out" 2>"$tmp/app.err" &
+"$BIN" --config "$tmp/config.toml" run --dry-run >"$tmp/app.out" 2>"$tmp/app.err" &
 app_pid=$!
 for _ in $(seq 1 100); do
   if grep -q DOCKED "$tmp/tray.out"; then break; fi
@@ -60,6 +61,14 @@ click 16 16
 click 60 137
 sleep 0.4
 [[ "$(hud_count)" -ge 1 ]] || { echo "HUD window not mapped after Show pad map" >&2; xwininfo -root -tree >&2; cat "$tmp/app.err" >&2; exit 1; }
+
+# Drag the live pad map left/down; release persists normalized [hud] pad_map_x/y.
+xdotool mousemove --sync 1700 100 mousedown 1 mousemove --sync 1100 400 mouseup 1
+for _ in $(seq 1 80); do grep -q 'pad map position saved' "$tmp/app.err" && break; sleep 0.05; done
+grep -q 'pad map position saved' "$tmp/app.err" || { echo "pad map drag did not persist position" >&2; cat "$tmp/app.err" >&2; exit 1; }
+grep -q '^pad_map_x = 0\.63' "$tmp/config.toml" || { echo "pad_map_x not saved" >&2; grep pad_map "$tmp/config.toml" >&2; exit 1; }
+grep -q '^pad_map_y = 0\.36' "$tmp/config.toml" || { echo "pad_map_y not saved" >&2; grep pad_map "$tmp/config.toml" >&2; exit 1; }
+[[ ! -e "$tmp/.config.toml.tmp" ]] || { echo "leftover temp config file" >&2; exit 1; }
 
 # Configure... (row 47) -> settings window opens.
 click 16 16
