@@ -1784,6 +1784,39 @@ fn perform_confirm(state: &mut UiState, action: Confirm, actions: &mut Vec<UiAct
     let _ = actions;
 }
 
+#[cfg(test)]
+mod test_support {
+    use egui::Rect;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static RECTS: RefCell<HashMap<String, Rect>> = RefCell::new(HashMap::new());
+    }
+    pub(super) fn clear() {
+        RECTS.with(|r| r.borrow_mut().clear());
+    }
+    pub(super) fn record(name: &str, rect: Rect) {
+        RECTS.with(|r| {
+            r.borrow_mut().insert(name.to_string(), rect);
+        });
+    }
+    pub(super) fn get(name: &str) -> Option<Rect> {
+        RECTS.with(|r| r.borrow().get(name).copied())
+    }
+}
+
+fn trace(name: &str, rect: egui::Rect) {
+    #[cfg(test)]
+    test_support::record(name, rect);
+    let _ = (name, rect);
+}
+
+fn traced_button(ui: &mut egui::Ui, name: &str, enabled: bool, text: &str) -> bool {
+    let resp = ui.add_enabled(enabled, egui::Button::new(text));
+    trace(name, resp.rect);
+    resp.clicked()
+}
+
 fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
     let mut actions = Vec::new();
     // Refresh raw view when entering the Raw page.
@@ -1800,17 +1833,19 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
             ui.heading("Touchpad Toolkit");
             ui.label("Settings");
             ui.add_space(10.0);
-            for (p, label) in [
-                (Page::Device, "Device & Pad"),
-                (Page::Engine, "Engine"),
-                (Page::Bindings, "Bindings"),
-                (Page::Sequences, "Sequences"),
-                (Page::Axes, "Axes"),
-                (Page::Docks, "Docks"),
-                (Page::Theme, "HUD Theme"),
-                (Page::Raw, "Raw TOML"),
+            for (p, name, label) in [
+                (Page::Device, "nav-device", "Device & Pad"),
+                (Page::Engine, "nav-engine", "Engine"),
+                (Page::Bindings, "nav-bindings", "Bindings"),
+                (Page::Sequences, "nav-sequences", "Sequences"),
+                (Page::Axes, "nav-axes", "Axes"),
+                (Page::Docks, "nav-docks", "Docks"),
+                (Page::Theme, "nav-theme", "HUD Theme"),
+                (Page::Raw, "nav-raw", "Raw TOML"),
             ] {
-                if ui.selectable_label(state.page == p, label).clicked() {
+                let resp = ui.selectable_label(state.page == p, label);
+                trace(name, resp.rect);
+                if resp.clicked() {
                     state.page = p;
                 }
             }
@@ -1863,22 +1898,22 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                 valid,
                 egui::Button::new("Save & Apply").fill(Color32::from_rgb(0x89, 0xb4, 0xfa)),
             );
+            trace("save-apply", save_apply.rect);
             if save_apply.clicked() {
                 match state.save_and_apply() {
                     Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
                     Err(e) => state.status = Some((e, false)),
                 }
             }
-            if ui
-                .add_enabled(valid && apply_enabled, egui::Button::new("Apply"))
-                .clicked()
-            {
+            let apply_resp = ui.add_enabled(valid && apply_enabled, egui::Button::new("Apply"));
+            trace("apply", apply_resp.rect);
+            if apply_resp.clicked() {
                 match state.apply_draft() {
                     Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
                     Err(e) => state.status = Some((e, false)),
                 }
             }
-            if ui.button("Close").clicked() {
+            if traced_button(ui, "close", true, "Close") {
                 state.confirm = if state.dirty() {
                     Some(Confirm::Close)
                 } else {
@@ -1886,21 +1921,22 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                     None
                 };
             }
-            if ui.button("Reload from file").clicked() {
+            if traced_button(ui, "reload", true, "Reload from file") {
                 if state.dirty() {
                     state.confirm = Some(Confirm::Reload);
                 } else {
                     state.do_reload();
                 }
             }
-            if ui.button("Reset defaults").clicked() {
+            if traced_button(ui, "reset", true, "Reset defaults") {
                 if state.dirty() {
                     state.confirm = Some(Confirm::Reset);
                 } else {
                     state.do_reset();
                 }
             }
-            ui.checkbox(&mut state.auto_save, "Auto save");
+            let auto_resp = ui.checkbox(&mut state.auto_save, "Auto save");
+            trace("auto-save", auto_resp.rect);
         });
     });
 
@@ -1927,7 +1963,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
             .show(ctx, |ui| {
                 ui.label("You have unsaved changes to the configuration.");
                 ui.horizontal(|ui| {
-                    if ui.button("Keep editing").clicked() {
+                    if traced_button(ui, "keep-editing", true, "Keep editing") {
                         state.confirm = None;
                     }
                     let label = match confirm {
@@ -1935,7 +1971,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                         Confirm::Reset => "Discard and reset",
                         Confirm::Close => "Discard and close",
                     };
-                    if ui.button(label).clicked() {
+                    if traced_button(ui, "confirm", true, label) {
                         perform_confirm(state, confirm, &mut actions);
                     }
                 });
@@ -2123,6 +2159,186 @@ mod tests {
         assert_eq!(st.draft.engine.hold_ms, 500);
         assert_eq!(st.applied.engine.hold_ms, 650);
         assert!(st.apply_enabled());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn raw_input(events: Vec<EguiEvent>, time: f64) -> RawInput {
+        let size = Vec2::new(820.0, 640.0);
+        RawInput {
+            viewport_id: ViewportId::ROOT,
+            viewports: std::iter::once((
+                ViewportId::ROOT,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(1.0),
+                    inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            ))
+            .collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            max_texture_side: Some(2048),
+            time: Some(time),
+            predicted_dt: 1.0 / 60.0,
+            modifiers: Modifiers::NONE,
+            events,
+            hovered_files: Vec::new(),
+            dropped_files: Vec::new(),
+            focused: true,
+            system_theme: Some(egui::Theme::Dark),
+        }
+    }
+
+    fn frame(
+        ctx: &Context,
+        state: &mut UiState,
+        events: Vec<EguiEvent>,
+        time: f64,
+    ) -> Vec<UiAction> {
+        test_support::clear();
+        let mut actions = Vec::new();
+        let _ = ctx.run(raw_input(events, time), |ctx| {
+            actions = draw_ui(ctx, state);
+        });
+        actions
+    }
+
+    fn click_named(
+        ctx: &Context,
+        state: &mut UiState,
+        time: &mut f64,
+        name: &str,
+    ) -> Vec<UiAction> {
+        frame(ctx, state, vec![], *time);
+        let rect =
+            test_support::get(name).unwrap_or_else(|| panic!("widget {name:?} not recorded"));
+        let pos = rect.center();
+        *time += 0.02;
+        let _ = frame(ctx, state, vec![EguiEvent::PointerMoved(pos)], *time);
+        *time += 0.02;
+        let _ = frame(
+            ctx,
+            state,
+            vec![EguiEvent::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            *time,
+        );
+        *time += 0.02;
+        frame(
+            ctx,
+            state,
+            vec![EguiEvent::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            *time,
+        )
+    }
+
+    #[test]
+    fn headless_ui_click_flows_nav_reload_save_apply_reset_autosave_close() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpt-ui-clicks-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let cfg = Config::parse(Config::template()).unwrap();
+        fs::write(&path, cfg.to_toml_string().unwrap()).unwrap();
+        let mut st = UiState::new(&path, &cfg);
+        let ctx = Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut t = 0.0f64;
+        let _ = frame(&ctx, &mut st, vec![], t);
+
+        // Sidebar page navigation.
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-engine");
+        assert_eq!(st.page, Page::Engine);
+        let _ = click_named(&ctx, &mut st, &mut t, "nav-device");
+        assert_eq!(st.page, Page::Device);
+
+        // Dirty Reload prompts; Keep editing preserves draft.
+        st.draft.engine.hold_ms = 640;
+        let _ = click_named(&ctx, &mut st, &mut t, "reload");
+        assert_eq!(st.confirm, Some(Confirm::Reload));
+        let _ = click_named(&ctx, &mut st, &mut t, "keep-editing");
+        assert_eq!(st.confirm, None);
+        assert_eq!(st.draft.engine.hold_ms, 640);
+        // Confirm discard+reload reads file.
+        let _ = click_named(&ctx, &mut st, &mut t, "reload");
+        let _ = click_named(&ctx, &mut st, &mut t, "confirm");
+        assert_eq!(st.draft.engine.hold_ms, 500);
+        assert!(!st.dirty());
+
+        // Save & Apply click writes file and emits Apply action.
+        st.draft.engine.hold_ms = 640;
+        let acts = click_named(&ctx, &mut st, &mut t, "save-apply");
+        assert!(
+            matches!(acts.as_slice(), [UiAction::Apply(cfg)] if cfg.engine.hold_ms == 640),
+            "{acts:?}"
+        );
+        assert_eq!(
+            Config::parse(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .engine
+                .hold_ms,
+            640
+        );
+        assert!(!st.dirty() && !st.apply_enabled());
+
+        // Apply click emits Apply but does not write.
+        st.draft.engine.hold_ms = 700;
+        let acts = click_named(&ctx, &mut st, &mut t, "apply");
+        assert!(matches!(acts.as_slice(), [UiAction::Apply(cfg)] if cfg.engine.hold_ms == 700));
+        assert_eq!(
+            Config::parse(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .engine
+                .hold_ms,
+            640
+        );
+        assert!(st.dirty() && !st.apply_enabled());
+
+        // Reset (draft/applied 700 vs saved 640 -> dirty) prompts; confirm loads defaults.
+        let _ = click_named(&ctx, &mut st, &mut t, "reset");
+        assert_eq!(st.confirm, Some(Confirm::Reset));
+        let _ = click_named(&ctx, &mut st, &mut t, "confirm");
+        assert_eq!(st.draft.engine.hold_ms, 500);
+        assert_eq!(st.applied.engine.hold_ms, 700);
+
+        // Auto save toggle writes valid edit without applying.
+        st.draft.engine.hold_ms = 710;
+        let _ = click_named(&ctx, &mut st, &mut t, "auto-save");
+        assert!(st.auto_save);
+        let _ = frame(&ctx, &mut st, vec![], t);
+        assert_eq!(
+            Config::parse(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .engine
+                .hold_ms,
+            710
+        );
+        assert_eq!(st.applied.engine.hold_ms, 700, "auto-save must not apply");
+        assert!(st.apply_enabled());
+
+        // Dirty Close asks for confirmation; confirm emits Close.
+        st.auto_save = false;
+        st.draft.engine.hold_ms = 720;
+        let _ = click_named(&ctx, &mut st, &mut t, "close");
+        assert_eq!(st.confirm, Some(Confirm::Close));
+        assert!(!st.close);
+        let _ = click_named(&ctx, &mut st, &mut t, "confirm");
+        assert!(st.close);
+        assert_eq!(st.confirm, None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
