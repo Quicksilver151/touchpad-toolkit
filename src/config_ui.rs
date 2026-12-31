@@ -766,52 +766,72 @@ impl ConfigUi {
         if self.egl.make_current().is_err() {
             return Vec::new();
         }
-        let (w, h) = (f32::from(self.width), f32::from(self.height));
-        let raw = RawInput {
-            viewport_id: ViewportId::ROOT,
-            viewports: std::iter::once((
-                ViewportId::ROOT,
-                egui::ViewportInfo {
-                    native_pixels_per_point: Some(1.0),
-                    inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
-                    ..Default::default()
-                },
-            ))
-            .collect(),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
-            max_texture_side: Some(2048),
-            time: Some(self.start.elapsed().as_secs_f64()),
-            predicted_dt: 1.0 / 60.0,
-            modifiers: self.modifiers,
-            events: std::mem::take(&mut self.events),
-            hovered_files: Vec::new(),
-            dropped_files: Vec::new(),
-            focused: self.focused,
-            system_theme: Some(egui::Theme::Dark),
-        };
-        let mut actions = Vec::new();
-        let state = &mut self.state;
-        let egui_ctx = &self.egui_ctx;
-        let full = egui_ctx.run(raw, |ctx| {
-            actions = draw_ui(ctx, state);
+        // A click or key event can mutate the draft while widgets are being drawn
+        // (e.g. add/remove rows after the row loop, dialog close, status text).
+        // Render one follow-up frame immediately so the mutation is visible even
+        // when no further X event arrives.
+        let followup = self.events.iter().any(|e| {
+            matches!(
+                e,
+                EguiEvent::PointerButton { pressed: false, .. }
+                    | EguiEvent::Key { .. }
+                    | EguiEvent::Text(_)
+            )
         });
-        let FullOutput {
-            shapes,
-            textures_delta,
-            pixels_per_point,
-            ..
-        } = full;
-        let primitives = self.egui_ctx.tessellate(shapes, pixels_per_point);
-        unsafe {
-            self.painter.paint(
-                &self.gl,
-                [u32::from(self.width), u32::from(self.height)],
+        let passes = if followup { 2 } else { 1 };
+        let (w, h) = (f32::from(self.width), f32::from(self.height));
+        let mut actions = Vec::new();
+        for pass in 0..passes {
+            let events = if pass == 0 {
+                std::mem::take(&mut self.events)
+            } else {
+                Vec::new()
+            };
+            let raw = RawInput {
+                viewport_id: ViewportId::ROOT,
+                viewports: std::iter::once((
+                    ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(1.0),
+                        inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+                        ..Default::default()
+                    },
+                ))
+                .collect(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+                max_texture_side: Some(2048),
+                time: Some(self.start.elapsed().as_secs_f64()),
+                predicted_dt: 1.0 / 60.0,
+                modifiers: self.modifiers,
+                events,
+                hovered_files: Vec::new(),
+                dropped_files: Vec::new(),
+                focused: self.focused,
+                system_theme: Some(egui::Theme::Dark),
+            };
+            let state = &mut self.state;
+            let egui_ctx = &self.egui_ctx;
+            let full = egui_ctx.run(raw, |ctx| {
+                actions.extend(draw_ui(ctx, state));
+            });
+            let FullOutput {
+                shapes,
+                textures_delta,
                 pixels_per_point,
-                &primitives,
-                &textures_delta,
-            );
+                ..
+            } = full;
+            let primitives = self.egui_ctx.tessellate(shapes, pixels_per_point);
+            unsafe {
+                self.painter.paint(
+                    &self.gl,
+                    [u32::from(self.width), u32::from(self.height)],
+                    pixels_per_point,
+                    &primitives,
+                    &textures_delta,
+                );
+            }
+            let _ = self.egl.swap_buffers();
         }
-        let _ = self.egl.swap_buffers();
         self.force_redraw = false;
         if self.state.close {
             actions.push(UiAction::Close);
@@ -1812,7 +1832,17 @@ mod test_support {
 fn trace(name: &str, rect: egui::Rect) {
     #[cfg(test)]
     test_support::record(name, rect);
-    let _ = (name, rect);
+    // QA-only hook: inert unless explicitly enabled for private-Xvfb/xdotool tests.
+    if std::env::var_os("TOUCHPAD_TOOLKIT_UI_TRACE").is_some() {
+        eprintln!(
+            "UI_RECT {} {:.1} {:.1} {:.1} {:.1}",
+            name,
+            rect.min.x,
+            rect.min.y,
+            rect.width(),
+            rect.height()
+        );
+    }
 }
 
 fn traced_button(ui: &mut egui::Ui, name: &str, enabled: bool, text: &str) -> bool {
