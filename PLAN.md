@@ -1375,8 +1375,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     `XOpenIM`/`XCreateIC` with `XIMPreeditNothing | XIMStatusNothing`, synthesized
     `XKeyEvent` + `XFilterEvent`/`Xutf8LookupString`, and draining XIM protocol events on
     the Xlib fd. This provides XIM input-method support (mozc/fcitx/ibus via XIM), with
-    graceful fallback to the `x11rb` keymap/Unicode mapping whenever no IC exists or XIM
-    returns no translation. Clipboard/edit shortcuts bypass XIM. The window owns the
+    graceful fallback to the `x11rb` keymap/Unicode mapping whenever no IC exists, XIM
+    returns no translation, or XIM consumes a key without producing preedit/commit
+    feedback. Clipboard/edit shortcuts bypass XIM. The window owns the
     `CLIPBOARD` selection while copied text is active and answers `TARGETS`/
     `UTF8_STRING`/`STRING` `SelectionRequest`s; paste requests conversion from the
     current owner asynchronously via `SelectionNotify`. Both X11 fds are polled.
