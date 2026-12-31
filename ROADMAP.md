@@ -6,10 +6,11 @@ Implementation checklist for the program specified in `PLAN.md`. Rules are in `A
 Phases 0–2 are complete. R3.1–R3.6 (HUD incl. session lifecycle) and R4.1–R4.2 (tray +
 pause/reload lifecycle) are now verified on private Xvfb via `tests/hud-xvfb.sh`,
 `tests/tray-xvfb.sh`, and the full-daemon `tests/daemon-xvfb.sh` (X11 HUD + XEmbed tray +
-settings window + real touchpad read passively on a private display). Phase 5: R5.2 is
-verified; R5.3/R5.4 controls and draft/apply/save/reload/reset/auto-save logic are
-implemented with zone rename + headless unit tests, but interactive Xvfb edit-flow tests,
-R5.1 budget/version gate, R5.5 GUI QA/budgets, and R5.6 final MVP sign-off remain open.
+settings window + real touchpad read passively on a private display). Phase 5: R5.2 and R5.4 are
+verified (R5.4 through headless egui click-flow tests + Xvfb window smoke); R5.3 controls
+and zone rename are implemented with unit tests, but per-control interactive Xvfb edit
+tests, R5.1 budget/version gate, R5.5 GUI QA/budgets, and R5.6 final MVP sign-off remain
+open.
 Phase 4 real-GPU budgets/soak and real-desktop QA (R4.3–R4.6) still need owner
 permission/live-session access. Post-MVP phases 6–8 are scoped for direction only. Work
 top-down; tick an item only when its stated verification ran and passed (or record why
@@ -409,13 +410,13 @@ tasks unticked until the owner opens the phase.
       *Verify:* headless control-mapping tests for every field/editor action; Xvfb
       interactive edits/apply/reload tests.
       **Implemented, interactive verification pending (not ticked):** pages cover Device & Pad (zone preview with drag-move/resize handles, add/delete/**rename with reference updates**, percentage fields), Engine, Bindings, Sequences, Axes, Docks, HUD Theme (geometry, colour picker + hex), Raw TOML (load-into-draft). Unit tests cover zone rename/reference updates, canonical roundtrip validation, and state actions. Remaining: interactive Xvfb test driving each page/edit/apply flow (buttons are currently exercised by headless state tests + window smoke, not by xdotool edits).
-- [ ] **R5.4** Implement draft/action/status UX: Apply / Save & Apply / Reload from file /
+- [x] **R5.4** Implement draft/action/status UX: Apply / Save & Apply / Reload from file /
       Reset defaults / Close, optional Auto save, dirty-state guards, inline validation
       errors, transactional restart of recognition/HUD on Apply, config write-back to the
       active path (explicit or XDG).
       *Verify:* tests for state transitions, file writes, invalid inputs keeping prior
       active config, no file writes without Save/Auto save; Xvfb script passes.
-      **Implemented with headless tests, interactive QA pending (not ticked):** draft editing, dirty/applied/saved state, Save & Apply (writes canonical TOML), Apply (in-memory transactional swap), Reload from file, Reset defaults, Close/WM-close confirmations, Auto save (valid drafts only), inline validation via canonical roundtrip. Unit tests now cover save/apply without write, auto-save writing without applying, invalid auto-save blocking, reset, reload/discard, and close confirmation; full-daemon Xvfb verifies the window opens/focuses from tray and survives reload. Remaining: xdotool-driven interactive edit/Apply/Reload/Reset flow and real-desktop QA.
+      **Verified 2027-01-01 (headless egui click flows + private Xvfb smoke):** traced footer/nav/confirm widgets are driven by simulated egui pointer events through `draw_ui` in headless tests: sidebar Engine/Device navigation; dirty Reload prompt with Keep-editing preserving the draft; Confirm discarding/reloading from file; Save & Apply writing canonical TOML and emitting Apply(640ms); Apply emitting Apply(700ms) without writing (dirty vs saved still tracked); Reset prompt → confirm loading defaults without changing applied config; Auto-save toggle writing a valid 710ms draft without applying it; dirty Close prompt → confirm closing. Combined with canonical-roundtrip validation tests, invalid auto-save/blocking tests, and `tests/config-ui-xvfb.sh` window render/cleanup smoke. Remaining QA beyond R5.4: per-control edit coverage / interactive xdotool edits and real-desktop QA (tracked under R5.3/R5.5).
 - [ ] **R5.5** GUI QA/docs/budgets: private-Xvfb full flows, binary/memory/CPU impact
       measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
       *Verify:* evidence recorded; budgets met or owner-adjusted.
@@ -524,3 +525,4 @@ update and owner go-ahead.
 | 2026-12-31 | Phase 5 settings window implemented: `src/config_ui.rs` managed X11/EGL egui window with all config pages, pad-map zone drag/resize preview, raw TOML load, canonical serialization, draft/apply/save/reload/reset/auto-save/dirty-confirm logic; tray Configure… added; session opens/focuses/applies/closes it. Private-Xvfb `tests/config-ui-xvfb.sh` passes window/render/cleanup smoke; unit tests cover state logic; R5.2 ticked, R5.1/R5.3–R5.6 remain open (interactive/budget/real QA). |
 | 2027-01-01 | Full-daemon private-Xvfb lifecycle test added (`tests/daemon-xvfb.sh`): HUD+tray+settings window+real touchpad read passively; Show pad map, Configure, Pause/Resume, Reload with windows preserved, tray Quit exit 0 and cleanup all pass. R3.5 and R4.2 ticked. GUI gaps reduced: zone rename with reference updates, colour picker, Save/Apply/Auto-save/Reset unit tests. CLI default-XDG test made environment-safe (spawns dry-run, clean SIGTERM or permission failure). R5.3/R5.4 interactive Xvfb edit tests, R5.1/R5.5/R5.6, and R4.3–R4.6 real budgets/QA remain open. |
 | 2027-01-01 | Bug fix (owner report): pad map spawned a full-width transparent ARGB strip that picom blurred/shadowed across the screen. HUD now uses two tight windows: top-centre popup exactly dock/axis size and top-right pad-map card exactly card size, both created 1x1 while hidden; session polls both X fds. PLAN §7.1 updated before implementation; hud layout/Xvfb tests updated to assert tight geometry ((744,16,432,44), (754,16,412,44), (1644,20,256,210)). |
+| 2027-01-01 | R5.4 ticked: headless egui click-flow test drives sidebar navigation, dirty Reload/Keep-editing/Confirm reload, Save & Apply file write + action, Apply without write, Reset confirm, Auto-save write-without-apply, and dirty Close confirm. Widget tracing is test-only. R5.3 per-control edit tests, R5.1/R5.5/R5.6, and R4.3–R4.6 real budgets/QA remain open. |
