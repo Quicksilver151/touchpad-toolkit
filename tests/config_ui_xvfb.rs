@@ -44,6 +44,52 @@ fn settings_window_opens_paints_and_closes() {
         .unwrap()
         .value;
     assert_eq!(String::from_utf8_lossy(&title), "Touchpad Toolkit Settings");
+    // Real WMs (notably Qtile) parse WM_NORMAL_HINTS by indexing into a full
+    // 18-entry CARD32 size-hints property; a truncated property makes the window
+    // unmanageable (it never appears). Assert the property shape and values.
+    let hints = conn
+        .get_property(
+            false,
+            win,
+            x11rb::protocol::xproto::AtomEnum::WM_NORMAL_HINTS,
+            x11rb::protocol::xproto::AtomEnum::WM_SIZE_HINTS,
+            0,
+            32,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    let hint_values: Vec<u32> = hints.value32().unwrap().collect();
+    assert_eq!(hint_values.len(), 18, "WM_NORMAL_HINTS must be 18 CARD32");
+    assert_eq!(hint_values[0] & 16, 16, "PMinSize flag must be set");
+    assert_eq!(
+        (hint_values[5], hint_values[6]),
+        (680, 520),
+        "min width/height"
+    );
+    let net_pid = conn
+        .intern_atom(false, b"_NET_WM_PID")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let pid = conn
+        .get_property(
+            false,
+            win,
+            net_pid,
+            x11rb::protocol::xproto::AtomEnum::CARDINAL,
+            0,
+            1,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(
+        pid.value32().and_then(|mut v| v.next()),
+        Some(std::process::id()),
+        "_NET_WM_PID should identify the owning process"
+    );
     // Rendered UI has non-uniform pixels (dark background + text/widgets).
     let img = conn
         .get_image(ImageFormat::Z_PIXMAP, win, 0, 0, 820, 640, u32::MAX)

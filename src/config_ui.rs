@@ -12,6 +12,7 @@ use egui::{
     PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId,
 };
 use x11rb::connection::Connection;
+use x11rb::properties::WmSizeHints;
 use x11rb::protocol::Event::*;
 use x11rb::protocol::xproto::{
     self, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, WindowClass,
@@ -29,8 +30,8 @@ const TITLE: &str = "Touchpad Toolkit Settings";
 const WM_CLASS_VALUE: &[u8] = b"touchpad-toolkit\0TouchpadToolkit\0";
 const DEFAULT_W: u16 = 820;
 const DEFAULT_H: u16 = 640;
-const MIN_W: u32 = 680;
-const MIN_H: u32 = 520;
+const MIN_W: i32 = 680;
+const MIN_H: i32 = 520;
 
 #[derive(Debug, Clone)]
 pub enum UiAction {
@@ -463,14 +464,24 @@ impl UiWindow {
         .map_err(conn_err)?
         .check()
         .map_err(conn_err)?;
-        // Minimum size hints (WM_NORMAL_HINTS flags=PMinSize(16)).
+        let net_pid = intern_atom(&conn, b"_NET_WM_PID")?;
         conn.change_property32(
             PropMode::REPLACE,
             window,
-            xproto::AtomEnum::WM_NORMAL_HINTS,
-            xproto::AtomEnum::WM_SIZE_HINTS,
-            &[16, 0, 0, 0, MIN_W, MIN_H],
+            net_pid,
+            xproto::AtomEnum::CARDINAL,
+            &[std::process::id()],
         )
+        .map_err(conn_err)?
+        .check()
+        .map_err(conn_err)?;
+        // Full ICCCM WM_NORMAL_HINTS (18 CARD32 entries). Truncating this to just
+        // the min-size fields makes WMs like Qtile fail to parse and manage the window.
+        WmSizeHints {
+            min_size: Some((MIN_W, MIN_H)),
+            ..WmSizeHints::default()
+        }
+        .set_normal_hints(&conn, window)
         .map_err(conn_err)?
         .check()
         .map_err(conn_err)?;
