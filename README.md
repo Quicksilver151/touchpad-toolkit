@@ -149,7 +149,7 @@ touchpad-toolkit [--config PATH] init   [--force]
 touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
 ```
 
-- `run` — run the foreground daemon (passive touchpad reader and X11 HUD). If the default
+- `run` — run the foreground daemon (passive touchpad reader, X11 HUD, and XEmbed tray). If the default
   config is missing, the default template is created at
   `$XDG_CONFIG_HOME/touchpad-toolkit/config.toml`. `--headless` disables X11 and the HUD;
   `--show-pad-map` displays the live pad map at startup; `--dry-run` logs commands instead
@@ -164,9 +164,9 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   The trace format is described in [`PLAN.md`](PLAN.md) §4.7.
 - Tray menu: Configure… (opens or focuses the settings window), Pause/Resume gestures,
   Reload config, Show/Hide pad map, Quit.
-- The current development build implements the core and X11 HUD (`check`, `init`, `list`,
-  `replay`, `run`, and `run --headless`); tray integration and Configure… arrive with the
-  remaining MVP phases.
+- The current development build implements the core, X11 HUD, and XEmbed tray (`check`,
+  `init`, `list`, `replay`, `run`, and `run --headless`); the tray Configure… action and
+  settings window arrive with Phase 5.
 - `--config PATH` may be given before or after the subcommand. Without it, the config
   path is `$XDG_CONFIG_HOME/touchpad-toolkit/config.toml` (normally
   `~/.config/touchpad-toolkit/config.toml`).
