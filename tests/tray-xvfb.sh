@@ -21,6 +21,8 @@ while [[ -e "/tmp/.X11-unix/X$display_num" ]]; do display_num=$((display_num + 1
 Xvfb ":$display_num" -screen 0 1920x1080x24 -nolisten tcp >"$tmp/xvfb.log" 2>&1 &
 xvfb_pid=$!
 export DISPLAY=":$display_num"
+export LIBGL_ALWAYS_SOFTWARE=1
+export TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1
 ready=0
 for _ in $(seq 1 100); do
   if xdpyinfo >/dev/null 2>&1; then ready=1; break; fi
