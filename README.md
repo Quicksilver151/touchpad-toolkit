@@ -106,9 +106,11 @@ enable.
   └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-All gesture, combination, and overlay logic is deterministic and pad-driven. The
-toolkit observes the touchpad alongside your existing desktop stack; it does not replace
-libinput, the window manager, or your cursor.
+All gesture, combination, and overlay logic is deterministic and pad-driven. Each HUD
+widget is drawn in its own tightly sized click-through window (one for the top-centre
+popup, one for the pad-map card), so compositor blur and shadows only cover the visible
+widget instead of a full-screen strip. The toolkit observes the touchpad alongside your
+existing desktop stack; it does not replace libinput, the window manager, or your cursor.
 
 ## Requirements
 

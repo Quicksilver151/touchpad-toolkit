@@ -1163,17 +1163,23 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 ### 7.1 Overlay windows and rendering
 
-- The HUD is a click-through, always-on-top, override-redirect ARGB strip covering the
-  full width of the primary RandR monitor and its top `min(320, monitor height)` pixels
-  (`touchpad-toolkit-hud`). Inside it, the top-centre popup slot shows the quick-actions
-  dock or overlay-enabled axis slider (only the most recently opened active popup), and
-  the pad map is drawn at top-right; transparent pixels are not painted. It is styled as
-  a manager-independent HUD: no focus, no taskbar/pager entry, sticky across Qtile
-  groups/desktops, and an **empty XShape input region** so all pointer input passes
-  through. When shown it is stacked above normal/fullscreen windows (re-raised on
-  root MapNotify/ConfigureNotify while visible; real Qtile stacking verified in Phase 4).
-  The window is mapped only while a popup or pad map is visible, hidden/unmapped
-  otherwise, and hidden HUD does no GL or X11 drawing work.
+- The HUD uses **two small click-through, always-on-top, override-redirect ARGB
+  windows** on the primary RandR monitor — never a full-screen or full-width transparent
+  strip (compositor blur/shadows apply to the whole window rectangle, so tight windows are
+  required):
+  - the **popup window** (`touchpad-toolkit-hud`) is exactly the size of the visible
+    top-centre widget: dock = `dock_width × item_height` (default 432×44 for three items),
+    axis slider = `min(3*item_width+2*item_gap, monitor_width-2*margin_top) × item_height`
+    (default 412×44); centred horizontally with its top at `monitor_y + margin_top`;
+  - the **pad-map window** (same title/class) is exactly the pad-map card size (default
+    256×210 for a 100×70 mm pad) at top-right: `monitor_x + monitor_width - 20 - card_w`,
+    `monitor_y + 20`.
+  Each window is created 1×1 while hidden, configured to its tight geometry only while
+  visible, and unmapped when inactive. Both have an **empty XShape input region** so all
+  pointer input passes through, no focus, no taskbar/pager entry, sticky across Qtile
+  groups/desktops, and are stacked above normal/fullscreen windows (re-raised on root
+  MapNotify/ConfigureNotify while visible; real Qtile/picom stacking and shadow behavior
+  verified in Phase 4 QA).
 - Rendering uses direct `egui` 0.29.1 tessellation/font-atlas painting into an EGL/GLES3
   context on the ARGB window, with premultiplied alpha (`ONE, ONE_MINUS_SRC_ALPHA`),
   matching fountain-of-colors' thin painter approach. No FBO passes, MSAA, readbacks,
