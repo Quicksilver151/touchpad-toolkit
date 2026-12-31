@@ -53,7 +53,7 @@ fn help_version_usage_and_check_init() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "OK: 5 bindings, 0 sequences, 0 axes, 1 zones, 1 docks"
+        "OK: 5 bindings, 0 sequences, 2 axes, 3 zones, 1 docks"
     );
     // Init writes template, refuses overwrite, --force overwrites; missing explicit file fails check.
     let target = dir.join("nested").join("config.toml");
@@ -269,7 +269,7 @@ fn run_headless_creates_default_xdg_config_and_stops_cleanly() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "OK: 5 bindings, 0 sequences, 0 axes, 1 zones, 1 docks"
+        "OK: 5 bindings, 0 sequences, 2 axes, 3 zones, 1 docks"
     );
     // Lock file was released: a second short-lived headless dry-run does not report
     // "another instance" and either runs until SIGTERM or fails on device selection.

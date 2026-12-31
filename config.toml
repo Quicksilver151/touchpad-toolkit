@@ -41,10 +41,10 @@ timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no tim
 # ---------------------------------------------------------------------------
 [zones]
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }
+left-edge = { rect = [0.0, 0.0, 10.0, 100.0] }
+right-edge = { rect = [90.0, 0.0, 10.0, 100.0] }
 
 # More zones you can adapt (uncomment and reference from a binding or dock):
-# left-edge = { rect = [0.0, 0.0, 10.0, 100.0] }
-# right-edge = { rect = [90.0, 0.0, 10.0, 100.0] }
 # bottom-edge = { rect = [0.0, 88.0, 100.0, 12.0] }
 # top-left = { rect = [0.0, 0.0, 25.0, 25.0] }
 # top-right = { rect = [75.0, 0.0, 25.0, 25.0] }
@@ -220,32 +220,32 @@ command = "xdotool key super+Escape"
 # command = "/home/you/.local/bin/media-seek --percent {value_pct}"
 
 # Left-edge vertical drag -> brightness, top = high (invert = true), with a popup.
-# [[axes]]
-# name = "brightness"
-# zone = "left-edge"
-# axis = "y"
-# fingers = 1
-# hold_ms = 0
-# mode = "absolute"
-# step_pct = 1.0
-# invert = true
-# label = "Brightness"
-# overlay = true
-# command = "brightnessctl set {value_pct}%"
+[[axes]]
+name = "brightness"
+zone = "left-edge"
+axis = "y"
+fingers = 1
+hold_ms = 0
+mode = "absolute"
+step_pct = 1.0
+invert = true
+label = "Brightness"
+overlay = true
+command = "brightnessctl set {value_pct}%"
 
 # Right-edge vertical drag -> volume, top = high (invert = true), with a popup.
-# [[axes]]
-# name = "volume"
-# zone = "right-edge"
-# axis = "y"
-# fingers = 1
-# hold_ms = 0
-# mode = "absolute"
-# step_pct = 1.0
-# invert = true
-# label = "Volume"
-# overlay = true
-# command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+[[axes]]
+name = "volume"
+zone = "right-edge"
+axis = "y"
+fingers = 1
+hold_ms = 0
+mode = "absolute"
+step_pct = 1.0
+invert = true
+label = "Volume"
+overlay = true
+command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
 
 # Relative media seek variant (interpret delta_pct as percent of track duration):
 # [[axes]]

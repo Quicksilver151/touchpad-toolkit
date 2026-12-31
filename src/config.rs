@@ -1131,11 +1131,22 @@ mod tests {
         assert_eq!(c.device, DeviceConfig::default());
         assert_eq!(c.engine, EngineConfig::default());
         assert_eq!(c.hud, HudConfig::default());
-        assert_eq!(c.zones.len(), 1);
+        assert_eq!(c.zones.len(), 3);
         assert_eq!(c.bindings.len(), 5);
         assert_eq!(c.sequences.len(), 0);
-        assert_eq!(c.axes.len(), 0);
+        assert_eq!(c.axes.len(), 2);
         assert_eq!(c.docks.len(), 1);
+        assert_eq!(c.axes[0].name, "brightness");
+        assert_eq!(c.axes[0].zone, "left-edge");
+        assert_eq!(c.axes[0].label, "Brightness");
+        assert_eq!(c.axes[0].command, "brightnessctl set {value_pct}%");
+        assert_eq!(c.axes[1].name, "volume");
+        assert_eq!(c.axes[1].zone, "right-edge");
+        assert_eq!(c.axes[1].label, "Volume");
+        assert_eq!(
+            c.axes[1].command,
+            "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+        );
         assert_eq!(c.bindings[0].gesture().to_string(), "3-finger-swipe-left");
         assert_eq!(c.bindings[4].gesture().to_string(), "4-finger-tap");
         assert_eq!(c.docks[0].items.len(), 3);
