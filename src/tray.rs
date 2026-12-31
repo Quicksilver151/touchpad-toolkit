@@ -221,7 +221,8 @@ mod platform {
             // watch root events so the icon can re-dock into a reopened tray.
             conn.change_window_attributes(
                 root,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY),
             )
             .map_err(|error| format!("tray root watch: {error}"))?;
             let owner = conn
@@ -403,6 +404,15 @@ mod platform {
                 Event::Expose(e) if e.window == self.menu_window && self.visible => {
                     self.draw_menu();
                 }
+                Event::MapNotify(e) if self.visible && e.window != self.menu_window => {
+                    self.raise_menu();
+                }
+                Event::ConfigureNotify(e) if self.visible && e.window != self.menu_window => {
+                    self.raise_menu();
+                }
+                Event::CirculateNotify(e) if self.visible && e.window != self.menu_window => {
+                    self.raise_menu();
+                }
                 _ => {}
             }
             None
@@ -436,9 +446,11 @@ mod platform {
                     .x(i32::from(self.origin_x))
                     .y(i32::from(self.origin_y))
                     .width(u32::from(MENU_W))
-                    .height(u32::from(MENU_H)),
+                    .height(u32::from(MENU_H))
+                    .stack_mode(StackMode::ABOVE),
             );
             let _ = self.conn.map_window(self.menu_window);
+            self.raise_menu();
             let _ = self
                 .conn
                 .grab_pointer(
@@ -465,6 +477,14 @@ mod platform {
             let _ = self.conn.unmap_window(self.menu_window);
             let _ = self.conn.flush();
             self.hover = None;
+        }
+
+        fn raise_menu(&self) {
+            let _ = self.conn.configure_window(
+                self.menu_window,
+                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+            );
+            let _ = self.conn.flush();
         }
 
         fn draw_icon(&mut self) {

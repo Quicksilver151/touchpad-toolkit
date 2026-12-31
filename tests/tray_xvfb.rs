@@ -4,6 +4,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use touchpad_toolkit::tray::{Tray, TrayAction};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+use x11rb::wrapper::ConnectionExt as _;
 
 fn wait_action(tray: &mut Tray, want: TrayAction) {
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -54,6 +57,59 @@ fn tray_docks_and_menu_actions_work() {
     // Row centers (root): Configure 47, Pause/Resume 77, Reload 107, Pad map 137, Quit 175.
     tray.set_state(false, false);
     open_menu(&mut tray);
+    // A newly opened normal window must not cover the open tray menu: map a fresh
+    // window on top, let the tray process root SubstructureNotify, and verify the
+    // menu is re-raised above it in the root stacking order (bottom-to-top).
+    let (conn, _) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let screen = conn.setup().roots[0].clone();
+    let root = screen.root;
+    let children = conn.query_tree(root).unwrap().reply().unwrap().children;
+    let menu_win = children
+        .iter()
+        .copied()
+        .find(|w| {
+            conn.get_geometry(*w)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|g| g.width == 220 && g.height == 170)
+        })
+        .expect("visible tray menu window in root tree");
+    let overlay = conn.generate_id().unwrap();
+    conn.create_window(
+        screen.root_depth,
+        overlay,
+        root,
+        0,
+        26,
+        300,
+        300,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new().background_pixel(0x203040),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.map_window(overlay).unwrap();
+    conn.sync().unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(tray.poll_action(), None);
+    assert_eq!(tray.poll_action(), None);
+    let children = conn.query_tree(root).unwrap().reply().unwrap().children;
+    let menu_idx = children.iter().position(|w| *w == menu_win).unwrap();
+    let overlay_idx = children
+        .iter()
+        .position(|w| *w == overlay)
+        .expect("overlay window in root tree");
+    assert!(
+        menu_idx > overlay_idx,
+        "tray menu must stay above newly opened windows (menu {menu_idx}, overlay {overlay_idx}, order {children:?})"
+    );
+    conn.destroy_window(overlay).unwrap();
+    conn.sync().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(tray.poll_action(), None);
     click(60, 47);
     wait_action(&mut tray, TrayAction::Configure);
 
