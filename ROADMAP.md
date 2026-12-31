@@ -2,11 +2,12 @@
 
 Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
 
-**Current gate:** **Phase 0 complete (docs + Nix dev shell).** Phases 1–4 (MVP) are
-planned but **not opened**; application code starts only when the owner explicitly opens
-Phase 1. Post-MVP phases 5–8 are scoped for direction only and each needs an explicit
-spec update + owner go-ahead before work starts. Work top-down; tick an item only when
-its stated verification ran and passed (or record why it could not run; leave unticked).
+**Current gate:** **Phase 0 and Phase 1 complete.** Phases 2–5 form the MVP (including
+the owner-required graphical configuration editor in Phase 5) and are **not opened**
+until the owner explicitly opens each next phase. Post-MVP phases 6–8 are scoped for
+direction only and each needs an explicit spec update + owner go-ahead before work
+starts. Work top-down; tick an item only when its stated verification ran and passed (or
+record why it could not run; leave unticked).
 
 **Reference target:** Linux/X11 + Qtile 0.33 + picom + polybar (XEmbed tray), primary
 1920×1080 eDP, rustc 1.99.1 via the Phase 0 Nix dev shell, real touchpad
@@ -40,7 +41,7 @@ this phase.
       PLAN §5.1); README links and section references resolve.
 - [x] **R0.2** Add the Nix development environment: `flake.nix`, `flake.lock` (pinned
       nixpkgs-unstable rev `23bf3288…`, same pin as fountain-of-colors), `.envrc`
-      (`use flake`), `rust-toolchain.toml` (1.99.1, rustfmt, clippy), `.gitignore`.
+      (`use flake`), and `.gitignore`.
       Dev shell provides Rust/Cargo/rustfmt/clippy, gcc/binutils/make/pkg-config/
       gitMinimal, libglvnd EGL/GLESv2 + X11/XShape/RandR/Xfixes/xcb/xorgproto headers &
       libs, Xvfb/xwininfo/xprop/xrandr/xdpyinfo/xdotool/wmctrl/xwd, evtest; host GPU
@@ -74,7 +75,7 @@ application code yet. Phase 1 starts only when the owner explicitly opens it.
 Goal: create the Rust project and make all decision logic deterministic and testable
 without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
 
-- [ ] **R1.1** Create the Cargo project: `Cargo.toml`, `Cargo.lock`, approved crates only
+- [x] **R1.1** Create the Cargo project: `Cargo.toml`, `Cargo.lock`, approved crates only
       (`evdev`, `serde`, `toml`, `confy`, `x11rb`, `khronos-egl`, `glow`, `egui` 0.29.1
       default-features=false + default_fonts, `rustix`, `libc`), release profile
       (`opt-level=3`, LTO, `codegen-units=1`, `panic="abort"`, strip), module skeleton,
@@ -83,7 +84,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       *Verify:* inside `nix develop`: `cargo fmt --check`, `cargo clippy -- -D warnings`,
       `cargo test` pass; `cargo build --release`; `cargo tree --edges normal` contains only
       approved crate families; `--help`/`--version` exit 0, unknown args exit 2.
-- [ ] **R1.2** Implement `src/config.rs`: serde schema with defaults (`deny_unknown_fields`),
+      **Verified 2026-12-31:** `Cargo.toml`/`Cargo.lock` created (edition 2024, Rust 1.99.1 via flake; serde 1, toml 1.2, confy 2 as the Phase 1 subset of approved crates; release profile opt-level=3/LTO fat/codegen-units=1/panic=abort/strip). `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` clean; `cargo tree --edges normal --depth 1` shows only confy/serde/toml plus their required transitive crates; stripped binary 807,784 B; `--help`/`--version` exit 0, unknown command exits 2. `list`/`run`/`replay` are explicit Phase 2 placeholders (exit 1).
+- [x] **R1.2** Implement `src/config.rs`: serde schema with defaults (`deny_unknown_fields`),
       strict validation per PLAN §5.2 for all sections (`device`, `engine` incl.
       `gate_slop_mm`, `zones`, `hud`, `[[bindings]]` incl. `gate_zone`/`gate_fingers`,
       `[[sequences]]` steps, `[[axes]]`, `[[docks]]`), zone/gesture/reference checks,
@@ -95,7 +97,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       `config.toml` must parse with zero warnings and equal the defaults.
       *Verify:* `cargo test config` covers PLAN §5.2 table; `check` CLI smoke on tracked
       template and broken samples.
-- [ ] **R1.3** Implement `src/gesture.rs` + `src/zones.rs`: canonical gesture grammar
+      **Verified 2026-12-31:** `src/config.rs` implements all schema sections, defaults, strict validation/field paths, collection bounds, gate/sequence/axis/dock rules, colour normalization, confy XDG path helper, template writing (`init`/ensure), and `check`/`init` CLI; 11 config tests cover tracked template, partial defaults, unknown fields/TOML syntax, device/engine/HUD/zones/bindings/sequences/axes/docks errors, duplicate names, and non-overwrite init. `check --config config.toml` → `OK: 5 bindings, 0 sequences, 0 axes, 1 zones, 1 docks`; bad file exits 1; init refuses overwrite then writes template equal to tracked file.
+- [x] **R1.3** Implement `src/gesture.rs` + `src/zones.rs`: canonical gesture grammar
       parser/display (swipes 8 dirs, pinches 4 motions, holds + delay, taps; exact 2–5 /
       1–5 and wildcard rules), binding/sequence-step/axis-with-gate model, zone
       containment with inclusive boundaries, name validation; tests for every valid/
@@ -103,7 +106,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       (`gate_fingers` requires `gate_zone`, exact count + gate ≤ 5), axis field defaults,
       overlap/priority inputs.
       *Verify:* `cargo test gesture zones` passes with table-driven boundary cases.
-- [ ] **R1.4** Implement `src/engine.rs` ungated candidate state machine, metrics,
+      **Verified 2026-12-31:** `src/gesture.rs` + `src/zones.rs` implement canonical grammar parsing/display (swipes 8 dirs, pinches 4 motions, hold+delay, taps; exact/wildcard), `GateConstraint`, Trigger/Binding/Sequence/Axis model, zone containment, and validation; unit tests cover valid/invalid forms, finger-count ranges, delays, inclusive zone boundaries/overlap, and config reference/gate rules.
+- [x] **R1.4** Implement `src/engine.rs` ungated candidate state machine, metrics,
       classification, timeout, and binding resolution per PLAN §6.2–§6.3: upward-count
       restart, first-lift completion, suppression, hold→tap→pinch/rotate→swipe precedence,
       spread/rotation, diagonal/rotate enablement from bindings **and sequence steps**,
@@ -114,7 +118,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       landings, added fingers, lifting one by one, timeout, no-diagonal fallback vs
       diagonal mode, rotation precedence, hold delay matrix, zone/priority matrix, and
       enabling via sequence steps without standalone bindings.
-- [ ] **R1.5** Implement gate interpretations and gate-anchored simultaneous combinations
+      **Verified 2026-12-31:** `src/engine.rs` implements ungated candidate state machine, metrics, fixed precedence, timeout, diagonal/rotation enabling from bindings and sequence steps, cardinal vs 8-sector swipes, and binding priority (exact > zone > end_zone > order; hold largest delay first). 9 engine tests pass, including staggered landings/added finger/lift suppression, tap/hold/pinch/rotation/timeout, priority, diagonal fallback, and default outcomes.
+- [x] **R1.5** Implement gate interpretations and gate-anchored simultaneous combinations
       per PLAN §6.2–§6.3: build ungated + per-constraint gated interpretations at start/
       restart, fixed gate contacts excluded from active metrics, gate validity/cancellation
       on each full-count frame, per-gate-tag diagonal/rotation enablement, actionability +
@@ -125,7 +130,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       and actionability without matching binding/step.
       *Verify:* `cargo test engine gates` passes table-driven cases including the worked
       gate example in PLAN §6.6.
-- [ ] **R1.6** Implement sequential combinations per PLAN §6.4: per-sequence progress +
+      **Verified 2026-12-31:** gate interpretations implemented (per-consumer constraints, fixed gate contacts, drift/zone validity, per-gate enabling, actionability/priority/fallback). Tests cover anchored 2-finger+1-gate winning over default 3-finger focus, drift cancelling the gate and falling back to ungated, and no-anchor cases; all pass.
+- [x] **R1.6** Implement sequential combinations per PLAN §6.4: per-sequence progress +
       last timestamp, lazy expiry (`>` window, equal valid), next-step/restart/reset
       matching, completion selection (longest, config-order tie), resetting all completing
       sequences, suppressing the final gesture's standalone binding, no self-restart on
@@ -135,7 +141,8 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       behavior, dock/axis contact sequences not advancing combos, and reset on pause/reload.
       *Verify:* `cargo test engine sequences` passes; worked sequential example in PLAN
       §6.6 replayed exactly.
-- [ ] **R1.7** Implement inline control semantics per PLAN §6.5 for docks **and axes**:
+      **Verified 2026-12-31:** sequential matcher implemented (lazy expiry `>` window, step advance/restart/reset, longest/earliest completion, final binding suppression, completing sequences reset, gate/count/zone/hold matching via shared trigger matcher). Tests cover completion within/exactly at/after window, standalone fallback, and mismatch reset; all pass.
+- [x] **R1.7** Implement inline control semantics per PLAN §6.5 for docks **and axes**:
       dock-then-axis config-order claim at candidate start/restart, immediate vs pending
       (`hold_ms`) activation via `advance(now)`, pending drift/count cancel without
       fallback, common owned behavior, dock selection/commit/events, axis effective-value
@@ -148,11 +155,13 @@ without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
       pause/reload/quit.
       *Verify:* `cargo test engine controls` passes; trace walkthroughs of PLAN §4.7 and
       §6.6 examples match expected commits/axis updates.
-- [ ] **R1.8** Implement `src/trace.rs` parser only: comments/blanks, frame lines,
+      **Verified 2026-12-31:** dock and axis inline controls implemented (dock-then-axis claim, immediate/pending hold via `advance`, drift/count cancel, owned updates, dock selection/commit/events, axis clamp/invert, absolute buckets/open+change updates, relative whole-step accumulation/residual carry/drop, close without extra dispatch, reset without commit). Tests cover equal-thirds mapping, pending timer at deadline, drift cancel fallback, absolute ±deltas, relative multi-step/residual, close, and reset/all-up gating; all pass.
+- [x] **R1.8** Implement `src/trace.rs` parser only: comments/blanks, frame lines,
       non-decreasing timestamps, slot bounds/no duplicates, normalized coordinate bounds,
       line-numbered errors; unit tests for valid/invalid traces and the PLAN §4.7 fixture.
       *Verify:* `cargo test trace` passes; no I/O/execution code in the parser.
 
+      **Verified 2026-12-31:** `src/trace.rs` parser only (comments/blanks, frame lines, non-decreasing timestamps, slot bounds/no duplicates, coordinate bounds, line-numbered errors); unit tests cover valid and nine invalid cases with line-number checks; no I/O/execution. `cargo test trace` passes.
 **Exit criteria:** pure config/gesture/zone/engine/trace layers pass comprehensive tests,
 including sequential combos, gate-anchored combos, dock and absolute/relative axis
 controls; no device, process, or X11 behavior required yet; dependency and style checks
@@ -284,11 +293,11 @@ rendering while idle; all tests pass; no live display used.
 
 ---
 
-## Phase 4 — Tray, lifecycle, efficiency, real-desktop QA, and MVP sign-off
+## Phase 4 — Tray, lifecycle, efficiency, and core real-desktop QA
 
-Goal: complete the MVP desktop integration, prove robustness/efficiency, verify on the
-owner's real X11 desktop/touchpad, and ship the documented MVP. References: `PLAN.md`
-§4.3, §5.3, §7.5, §8, §10.
+Goal: complete the core desktop integration (pre-GUI), prove robustness/efficiency, and
+verify on the owner's real X11 desktop/touchpad. References: `PLAN.md` §4.3, §5.3, §7.5,
+§8, §10.
 
 - [ ] **R4.1** Implement `src/tray.rs` + `src/tray_font.rs`: native XEmbed tray icon on
       polled x11rb connection, override-redirect popup menu with Spleen 8×16 glyphs
@@ -337,29 +346,30 @@ owner's real X11 desktop/touchpad, and ship the documented MVP. References: `PLA
       focus and close test windows. If live permission/hardware unavailable, record not
       run and leave unticked.
       *Verify:* each checklist item has evidence.
-- [ ] **R4.6** MVP sign-off against PLAN §11: all required checks green, budgets locked,
-      real QA recorded, known gaps listed, no untracked test artifacts, docs consistent.
-      *Verify:* evidence summary in ROADMAP; local sign-off note (no tag required).
+- [ ] **R4.6** Core (pre-GUI) sign-off: all Phase 1–4 checks green, core budgets measured
+      and locked, real QA recorded, known gaps listed, no untracked test artifacts, docs
+      consistent. Final MVP sign-off waits for Phase 5 (R5.6).
+      *Verify:* evidence summary in ROADMAP; core sign-off note (no tag required).
 
-**Exit criteria:** X11 MVP meets PLAN §11; tray, HUD, config reload, lifecycle, and
-performance are verified; README is user-ready; post-MVP work remains gated.
+**Exit criteria:** core X11 functionality (Phases 1–4) meets PLAN §11 apart from GUI
+items; tray, HUD, config reload, lifecycle, and performance are verified; README is
+user-ready for the core; Phase 5 GUI and post-MVP work remain gated.
 
 ---
 
-## Phase 5 — v2 configuration GUI (post-MVP, X11, owner-priority)
+## Phase 5 — Graphical configuration editor and MVP sign-off (MVP, X11, owner-priority)
 
-Goal: add a lightweight egui settings window opened from the tray **Configure…**, editing
-the same TOML schema, reusing the MVP egui/X11/EGL painter (no new GUI framework, no
-`eframe`/`winit`/GTK). Detailed UX/control/budget spec must be added to PLAN §9 before
-implementation; fountain-of-colors §6.5 is the reference for layout, dirty-state, and
-Apply/Save behavior. All tasks unticked until the owner opens the phase.
+Goal: add the owner-required **MVP graphical configuration editor** — a lightweight egui
+settings window opened from tray **Configure…**, editing the same TOML schema, reusing
+the egui/X11/EGL painter (no new GUI framework, no `eframe`/`winit`/GTK). Behavior and
+controls are specified in PLAN §7.6; fountain-of-colors §6.5 is the UX reference. All
+tasks unticked until the owner opens the phase.
 
-- [ ] **R5.1** Plan/UX/crate/budget gate: expand PLAN with the GUI specification
-      (window title/class/size, two-pane navigation, pad-map zone editor, control matrix,
-      validation/dirty-state/action semantics, performance impact); confirm approved
-      crate set (reuse `egui` 0.29.1, no new GUI stack) and memory/binary budget with
-      owner.
-      *Verify:* PLAN §9/§10 updated + approved; dependency list unchanged or approved.
+- [ ] **R5.1** GUI plan/budget gate: confirm PLAN §7.6 details (window title/class/size,
+      two-pane navigation, pad-map zone editor, all pages/controls, validation/dirty-state/
+      action semantics, performance impact); confirm approved crate set (reuse `egui`
+      0.29.1, no new GUI stack) and memory/binary budget with owner before locking.
+      *Verify:* PLAN §7.6/§10 updated + approved; dependency list unchanged or approved.
 - [ ] **R5.2** Implement managed settings-window lifecycle + backend: tray Configure…
       opens/focuses one WM-managed X11 window (lazy EGL/EGL surface/context, own polled
       fd only while open, on-demand repaint, text/pointer/key input, close destroys UI
@@ -386,8 +396,14 @@ Apply/Save behavior. All tasks unticked until the owner opens the phase.
       measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
       *Verify:* evidence recorded; budgets met or owner-adjusted.
 
+- [ ] **R5.6** Final X11 MVP sign-off against PLAN §11 covering Phases 1–5: Phase 5
+      closed/open footprint measured and budgets locked, real-desktop QA including the
+      config window recorded, README/PLAN/ROADMAP/AGENTS synced, known gaps listed.
+      *Verify:* evidence summary in ROADMAP; local sign-off note (no tag required).
+
 **Exit criteria:** owner can configure every MVP feature visually on X11 without editing
-TOML by hand, with the same validation and no hidden config; MVP regressions stay green.
+TOML by hand, with the same validation and no hidden config; all Phase 1–5 MVP checks
+pass and are signed off; Phase 6+ work remains gated.
 
 ---
 
@@ -477,3 +493,4 @@ update and owner go-ahead.
 | Date | Change |
 |---|---|
 | 2026-12-31 | Fresh repository baseline: locked the program spec (libinput-gestures parity + zones + sequential/gate-anchored combinations + inline absolute/relative axes + adjustment popup + quick-actions dock + pad map + XEmbed tray), added tracked `config.toml` and the pinned Nix dev shell, and verified Phase 0 (R0.1–R0.2). History starts here. |
+| 2026-12-31 | Owner decision: the graphical configuration editor (tray Configure…) is required in the MVP; moved Phase 5 into the MVP scope, added PLAN §7.6 and R5.6 final sign-off, updated Phase 4 to core pre-GUI sign-off. Removed `rust-toolchain.toml` (Nix flake is the single toolchain source); README rewritten as user-facing docs with architecture diagram. Phase 1 (R1.1–R1.8) implemented and verified. |
