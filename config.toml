@@ -41,8 +41,8 @@ timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no tim
 # ---------------------------------------------------------------------------
 [zones]
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }
-left-edge = { rect = [0.0, 0.0, 10.0, 100.0] }
-right-edge = { rect = [90.0, 0.0, 10.0, 100.0] }
+left-edge = { rect = [0.0, 12.0, 10.0, 76.0] }
+right-edge = { rect = [90.0, 12.0, 10.0, 76.0] }
 
 # More zones you can adapt (uncomment and reference from a binding or dock):
 # bottom-edge = { rect = [0.0, 88.0, 100.0, 12.0] }
@@ -245,7 +245,7 @@ step_pct = 1.0
 invert = true
 label = "Volume"
 overlay = true
-command = "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
 # Relative media seek variant (interpret delta_pct as percent of track duration):
 # [[axes]]

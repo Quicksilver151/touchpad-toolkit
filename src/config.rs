@@ -1145,7 +1145,14 @@ mod tests {
         assert_eq!(c.axes[1].label, "Volume");
         assert_eq!(
             c.axes[1].command,
-            "pactl set-sink-volume @DEFAULT_SINK@ {value_pct}%"
+            "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
+        );
+        let left = &c.zones["left-edge"];
+        assert_eq!((left.x, left.y, left.w, left.h), (0.0, 0.12, 0.10, 0.76));
+        let right = &c.zones["right-edge"];
+        assert_eq!(
+            (right.x, right.y, right.w, right.h),
+            (0.90, 0.12, 0.10, 0.76)
         );
         assert_eq!(c.bindings[0].gesture().to_string(), "3-finger-swipe-left");
         assert_eq!(c.bindings[4].gesture().to_string(), "4-finger-tap");
