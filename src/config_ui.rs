@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align2, Color32, Context, Event as EguiEvent, FontFamily, FontId, FullOutput, Id, Key, Layout,
-    Margin, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Response, RichText,
-    Sense, Stroke, TextStyle, Ui, Vec2, ViewportId,
+    Align2, Color32, Context, Event as EguiEvent, FontFamily, FontId, FullOutput, Id, ImeEvent,
+    Key, Layout, Margin, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Response,
+    RichText, Sense, Stroke, TextStyle, Ui, Vec2, ViewportId,
 };
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
@@ -768,6 +768,7 @@ pub struct ConfigUi {
     paste_property: xproto::Atom,
     clipboard_text: String,
     paste_pending: bool,
+    ime_composing: bool,
     state: UiState,
 }
 
@@ -849,6 +850,7 @@ impl ConfigUi {
             paste_property,
             clipboard_text: String::new(),
             paste_pending: false,
+            ime_composing: false,
             state,
         })
     }
@@ -876,6 +878,34 @@ impl ConfigUi {
         self.focused
     }
 
+    fn apply_xim_result(&mut self, result: XimResult, e: &xproto::KeyPressEvent, press: bool) {
+        let was_composing = self.ime_composing;
+        let preedit = self.xim.as_mut().and_then(|xim| xim.take_preedit());
+        let has_commit = matches!(
+            &result,
+            XimResult::Key(key) if press && !key.text.is_empty()
+        );
+        if let Some(text) = preedit
+            && !(text.is_empty() && has_commit)
+        {
+            self.ime_composing = !text.is_empty();
+            self.events.push(EguiEvent::Ime(ImeEvent::Preedit(text)));
+            self.force_redraw = true;
+        }
+        match result {
+            XimResult::Consumed => {}
+            XimResult::Key(key)
+                if press && !key.text.is_empty() && (self.ime_composing || was_composing) =>
+            {
+                self.ime_composing = false;
+                self.events.push(EguiEvent::Ime(ImeEvent::Commit(key.text)));
+                self.force_redraw = true;
+            }
+            XimResult::Key(key) => self.process_key_input(key),
+            XimResult::Unavailable => self.process_keymap_input(e, press),
+        }
+    }
+
     fn process_keymap_input(&mut self, e: &xproto::KeyPressEvent, press: bool) {
         let shift = e.state.contains(KeyButMask::SHIFT);
         let keysym = self.keymap.keysym(e.detail, shift);
@@ -894,8 +924,16 @@ impl ConfigUi {
     }
 
     fn pump_xim_events(&mut self) {
-        if let Some(xim) = self.xim.as_mut() {
+        let preedit = if let Some(xim) = self.xim.as_mut() {
             xim.drain_events();
+            xim.take_preedit()
+        } else {
+            None
+        };
+        if let Some(text) = preedit {
+            self.ime_composing = !text.is_empty();
+            self.events.push(EguiEvent::Ime(ImeEvent::Preedit(text)));
+            self.force_redraw = true;
         }
     }
 
@@ -1229,11 +1267,7 @@ impl ConfigUi {
                             };
                             result = xim.translate_key(&data);
                         }
-                        match result {
-                            XimResult::Consumed => {}
-                            XimResult::Key(key) => self.process_key_input(key),
-                            XimResult::Unavailable => self.process_keymap_input(&e, true),
-                        }
+                        self.apply_xim_result(result, &e, true);
                     }
                     self.force_redraw = true;
                 }
@@ -1259,11 +1293,7 @@ impl ConfigUi {
                         };
                         result = xim.translate_key(&data);
                     }
-                    match result {
-                        XimResult::Consumed => {}
-                        XimResult::Key(key) => self.process_key_input(key),
-                        XimResult::Unavailable => self.process_keymap_input(&e, false),
-                    }
+                    self.apply_xim_result(result, &e, false);
                 }
                 SelectionRequest(e) if e.owner == self.window.window => {
                     self.handle_selection_request(&e);

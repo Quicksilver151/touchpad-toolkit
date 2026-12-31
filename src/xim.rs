@@ -5,6 +5,7 @@
 //! `XFilterEvent`/`Xutf8LookupString`) for UTF-8/IME input such as mozc/fcitx/ibus.
 //! If no input-method server is available, callers fall back to the keymap directly.
 
+use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
@@ -52,6 +53,7 @@ const X_LOOKUP_KEY_SYM: c_int = 1;
 const X_LOOKUP_CHARS: c_int = 2;
 const X_LOOKUP_BOTH: c_int = 4;
 const X_BUFFER_OVERFLOW: c_int = -1;
+const XIM_PREEDIT_CALLBACKS: c_ulong = 0x0002;
 const XIM_PREEDIT_NOTHING: c_ulong = 0x0008;
 const XIM_STATUS_NOTHING: c_ulong = 0x0400;
 
@@ -93,7 +95,101 @@ unsafe extern "C" {
         keysym_return: *mut c_ulong,
         status_return: *mut c_int,
     ) -> c_int;
+    fn XVaCreateNestedList(dummy: c_int, ...) -> *mut c_void;
+    fn XFree(data: *mut c_void) -> c_int;
 }
+
+type XimProc = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
+
+#[repr(C)]
+struct XimCallback {
+    client_data: *mut c_void,
+    callback: Option<XimProc>,
+}
+
+#[repr(C)]
+struct XimText {
+    length: u16,
+    feedback: *mut c_ulong,
+    encoding_is_wchar: c_int,
+    string: *mut c_void,
+}
+
+#[repr(C)]
+struct XimPreeditDraw {
+    caret: c_int,
+    chg_first: c_int,
+    chg_length: c_int,
+    text: *mut XimText,
+}
+
+#[derive(Default)]
+struct ImeState {
+    preedit: String,
+    pending: Option<String>,
+}
+
+thread_local! {
+    static IME_STATE: RefCell<ImeState> = RefCell::new(ImeState::default());
+}
+
+unsafe extern "C" fn ime_start(_ic: *mut c_void, _client: *mut c_void, _call: *mut c_void) {
+    IME_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.preedit.clear();
+        state.pending = Some(String::new());
+    });
+}
+
+unsafe extern "C" fn ime_done(_ic: *mut c_void, _client: *mut c_void, _call: *mut c_void) {
+    IME_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.preedit.clear();
+        state.pending = Some(String::new());
+    });
+}
+
+unsafe extern "C" fn ime_draw(_ic: *mut c_void, _client: *mut c_void, call: *mut c_void) {
+    if call.is_null() {
+        return;
+    }
+    let draw = unsafe { &*(call.cast::<XimPreeditDraw>()) };
+    let mut replacement = String::new();
+    if !draw.text.is_null() {
+        let text = unsafe { &*draw.text };
+        if text.encoding_is_wchar != 0 {
+            if !text.string.is_null() && text.length > 0 {
+                let wide = unsafe {
+                    std::slice::from_raw_parts(text.string.cast::<i32>(), usize::from(text.length))
+                };
+                replacement = wide
+                    .iter()
+                    .filter_map(|cp| u32::try_from(*cp).ok())
+                    .filter_map(char::from_u32)
+                    .collect();
+            }
+        } else if !text.string.is_null() && text.length > 0 {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(text.string.cast::<u8>(), usize::from(text.length))
+            };
+            replacement = String::from_utf8_lossy(bytes).into_owned();
+        }
+    }
+    IME_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let mut chars: Vec<char> = state.preedit.chars().collect();
+        let first = usize::try_from(draw.chg_first).unwrap_or(0);
+        let length = usize::try_from(draw.chg_length).unwrap_or(0);
+        let start = first.min(chars.len());
+        let end = (start + length).min(chars.len());
+        let replacement_chars: Vec<char> = replacement.chars().collect();
+        chars.splice(start..end, replacement_chars);
+        state.preedit = chars.into_iter().collect();
+        state.pending = Some(state.preedit.clone());
+    });
+}
+
+unsafe extern "C" fn ime_caret(_ic: *mut c_void, _client: *mut c_void, _call: *mut c_void) {}
 
 /// Result of forwarding a key event into XIM.
 pub enum XimResult {
@@ -129,6 +225,56 @@ pub struct KeyEventData {
     pub event_x: i16,
     pub event_y: i16,
     pub same_screen: bool,
+}
+
+unsafe fn create_ic(im: *mut XlibIm, window: c_ulong) -> Option<*mut XlibIc> {
+    unsafe {
+        let mut start_cb = XimCallback {
+            client_data: ptr::null_mut(),
+            callback: Some(ime_start),
+        };
+        let mut done_cb = XimCallback {
+            client_data: ptr::null_mut(),
+            callback: Some(ime_done),
+        };
+        let mut draw_cb = XimCallback {
+            client_data: ptr::null_mut(),
+            callback: Some(ime_draw),
+        };
+        let mut caret_cb = XimCallback {
+            client_data: ptr::null_mut(),
+            callback: Some(ime_caret),
+        };
+        let nested = XVaCreateNestedList(
+            0,
+            c"preeditStartCallback".as_ptr(),
+            &mut start_cb as *mut XimCallback,
+            c"preeditDoneCallback".as_ptr(),
+            &mut done_cb as *mut XimCallback,
+            c"preeditDrawCallback".as_ptr(),
+            &mut draw_cb as *mut XimCallback,
+            c"preeditCaretCallback".as_ptr(),
+            &mut caret_cb as *mut XimCallback,
+            ptr::null::<c_char>(),
+        );
+        if nested.is_null() {
+            return None;
+        }
+        let ic = XCreateIC(
+            im,
+            c"inputStyle".as_ptr(),
+            XIM_PREEDIT_CALLBACKS | XIM_STATUS_NOTHING,
+            c"clientWindow".as_ptr(),
+            window,
+            c"focusWindow".as_ptr(),
+            window,
+            c"preeditAttributes".as_ptr(),
+            nested,
+            ptr::null::<c_char>(),
+        );
+        XFree(nested);
+        if ic.is_null() { None } else { Some(ic) }
+    }
 }
 
 pub struct XimClient {
@@ -172,23 +318,31 @@ impl XimClient {
         self.window = c_ulong::from(window);
         unsafe {
             if !self.im.is_null() {
-                let ic = XCreateIC(
-                    self.im,
-                    c"inputStyle".as_ptr(),
-                    XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
-                    c"clientWindow".as_ptr(),
-                    self.window,
-                    c"focusWindow".as_ptr(),
-                    self.window,
-                    ptr::null::<c_char>(),
-                );
-                if !ic.is_null() {
+                let ic = create_ic(self.im, self.window).or_else(|| {
+                    // Fallback style for servers without preedit callbacks.
+                    let ic = XCreateIC(
+                        self.im,
+                        c"inputStyle".as_ptr(),
+                        XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                        c"clientWindow".as_ptr(),
+                        self.window,
+                        c"focusWindow".as_ptr(),
+                        self.window,
+                        ptr::null::<c_char>(),
+                    );
+                    if ic.is_null() { None } else { Some(ic) }
+                });
+                if let Some(ic) = ic {
                     self.ic = ic;
                     XSetICFocus(ic);
                 }
             }
             XSync(self.display, 0);
         }
+    }
+
+    pub fn take_preedit(&mut self) -> Option<String> {
+        IME_STATE.with(|state| state.borrow_mut().pending.take())
     }
 
     pub fn set_focus(&mut self, focused: bool) {
@@ -248,12 +402,25 @@ impl XimClient {
         let mut event = self.make_key_event(data);
         let filtered = unsafe { XFilterEvent(&mut event, self.window) != 0 };
         if filtered {
-            if data.press {
-                self.consumed_keycode = Some(data.keycode);
-            } else if self.consumed_keycode == Some(data.keycode) {
+            let ime_feedback = IME_STATE.with(|state| {
+                let state = state.borrow();
+                !state.preedit.is_empty() || state.pending.is_some()
+            });
+            if ime_feedback {
+                if data.press {
+                    self.consumed_keycode = Some(data.keycode);
+                } else if self.consumed_keycode == Some(data.keycode) {
+                    self.consumed_keycode = None;
+                }
+                return XimResult::Consumed;
+            }
+            // Some servers (or a misconfigured XIM setup) filter keys without ever
+            // producing preedit callbacks. Treat that as unavailable so normal typing
+            // falls back to the direct keymap instead of swallowing every key.
+            if self.consumed_keycode == Some(data.keycode) {
                 self.consumed_keycode = None;
             }
-            return XimResult::Consumed;
+            return XimResult::Unavailable;
         }
         if !data.press {
             if self.consumed_keycode == Some(data.keycode) {
