@@ -164,6 +164,9 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   The trace format is described in [`PLAN.md`](PLAN.md) §4.7.
 - Tray menu: Configure… (opens or focuses the settings window), Pause/Resume gestures,
   Reload config, Show/Hide pad map, Quit.
+- The current development build implements the headless core (`check`, `init`, `list`,
+  `replay`, and `run --headless`); HUD/tray/Configure arrive with the remaining MVP
+  phases.
 - `--config PATH` may be given before or after the subcommand. Without it, the config
   path is `$XDG_CONFIG_HOME/touchpad-toolkit/config.toml` (normally
   `~/.config/touchpad-toolkit/config.toml`).

@@ -430,7 +430,9 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   runs its command unless `--dry-run`, in which case the rendered command is printed to
   stdout (one line per dispatch). `--verbose` adds decision/metric lines to stderr.
   Trace/config errors exit 1; success exits 0 regardless of child command exit codes
-  (failures are logged).
+  (failures are logged). Replay uses `config.device.width_mm`/`height_mm` (the fallback
+  pad dimensions) for engine mm geometry and waits for its spawned commands before
+  exiting so side effects are complete and deterministic.
 - `--help` and `--version` print and exit 0. Unknown subcommands/options or missing
   arguments print usage to stderr and exit 2.
 - **Single instance:** `run` acquires a nonblocking exclusive `flock` on
@@ -486,6 +488,11 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   variables beyond the inherited environment are injected. Placeholder values are the
   only data passed from the engine; configs are trusted user files. Axis commands fire at
   most once per input frame (per axis), with multiple steps coalesced into `{steps}`.
+  `replay` waits for its own spawned commands before exiting; the long-running daemon
+  does not wait at shutdown and leaves already-spawned children alive.
+- During Phase 2, `run` requires `--headless`; invoking it without that flag exits 1 with
+  a message until the HUD/tray session path lands in Phases 3–4. Device selection, lock,
+  signals, and dispatch are otherwise identical to the final daemon.
 
 ### 4.7 Replay trace format (dev/test and deterministic verification)
 
