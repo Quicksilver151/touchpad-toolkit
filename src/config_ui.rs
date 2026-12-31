@@ -66,6 +66,7 @@ struct UiState {
     page: Page,
     last_page: Page,
     active_zone: Option<String>,
+    rename_buf: String,
     auto_save: bool,
     status: Option<(String, bool)>,
     confirm: Option<Confirm>,
@@ -85,6 +86,7 @@ impl UiState {
             page: Page::Device,
             last_page: Page::Device,
             active_zone: None,
+            rename_buf: String::new(),
             auto_save: false,
             status: None,
             confirm: None,
@@ -112,6 +114,45 @@ impl UiState {
 
     fn apply_enabled(&self) -> bool {
         self.draft_toml() != self.applied_toml()
+    }
+
+    fn save_and_apply(&mut self) -> Result<Config, String> {
+        let cfg = self.validated()?;
+        let text = cfg.to_toml_string().map_err(|e| e.to_string())?;
+        fs::write(&self.path, &text).map_err(|e| format!("Save failed: {e}"))?;
+        self.saved_toml = text;
+        self.draft = cfg.clone();
+        self.applied = cfg.clone();
+        self.raw_text = self.draft_toml();
+        self.status = Some(("Saved and applied".into(), true));
+        Ok(cfg)
+    }
+
+    fn apply_draft(&mut self) -> Result<Config, String> {
+        let cfg = self.validated()?;
+        self.applied = cfg.clone();
+        self.draft = cfg.clone();
+        self.raw_text = self.draft_toml();
+        self.status = Some(("Applied to running session (not saved)".into(), true));
+        Ok(cfg)
+    }
+
+    fn auto_save_if_enabled(&mut self) {
+        if !self.auto_save || self.confirm.is_some() {
+            return;
+        }
+        let valid = self.validated().is_ok();
+        let dirty = self.dirty();
+        if valid && dirty {
+            let text = self.draft_toml();
+            match fs::write(&self.path, &text) {
+                Ok(()) => {
+                    self.saved_toml = text;
+                    self.status = Some(("Auto-saved (not applied)".into(), true));
+                }
+                Err(e) => self.status = Some((format!("Auto-save failed: {e}"), false)),
+            }
+        }
     }
 
     fn request_close(&mut self) {
@@ -967,6 +1008,64 @@ fn color_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     });
 }
 
+fn rename_zone(cfg: &mut Config, old: &str, new: &str) -> Result<(), String> {
+    if old == new {
+        return Ok(());
+    }
+    let valid = !new.is_empty()
+        && new.len() <= 64
+        && new
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid {
+        return Err("Zone names must match [A-Za-z0-9_-]+ and be at most 64 characters".into());
+    }
+    if cfg.zones.contains_key(new) {
+        return Err(format!("Zone {new:?} already exists"));
+    }
+    let Some(mut zone) = cfg.zones.remove(old) else {
+        return Err(format!("Zone {old:?} does not exist"));
+    };
+    zone.name = new.to_string();
+    cfg.zones.insert(new.to_string(), zone);
+    let rename_refs = |r: &mut Option<String>| {
+        if r.as_deref() == Some(old) {
+            *r = Some(new.to_string());
+        }
+    };
+    for b in &mut cfg.bindings {
+        rename_refs(&mut b.trigger.zone);
+        rename_refs(&mut b.trigger.end_zone);
+        if let Some(g) = b.trigger.gate.as_mut()
+            && g.zone == old
+        {
+            g.zone = new.to_string();
+        }
+    }
+    for sq in &mut cfg.sequences {
+        for st in &mut sq.steps {
+            rename_refs(&mut st.zone);
+            rename_refs(&mut st.end_zone);
+            if let Some(g) = st.gate.as_mut()
+                && g.zone == old
+            {
+                g.zone = new.to_string();
+            }
+        }
+    }
+    for a in &mut cfg.axes {
+        if a.zone == old {
+            a.zone = new.to_string();
+        }
+    }
+    for d in &mut cfg.docks {
+        if d.zone == old {
+            d.zone = new.to_string();
+        }
+    }
+    Ok(())
+}
+
 fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
     let (w_mm, h_mm) = (state.draft.device.width_mm, state.draft.device.height_mm);
     let aspect = (h_mm / w_mm.max(1.0)) as f32;
@@ -1053,6 +1152,7 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
         }
     }
     if let Some(s) = select {
+        state.rename_buf = s.clone();
         state.active_zone = Some(s);
     }
 }
@@ -1122,6 +1222,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                     let active = state.active_zone.as_deref() == Some(name.as_str());
                     if ui.selectable_label(active, name).clicked() {
                         state.active_zone = Some(name.clone());
+                        state.rename_buf = name.clone();
                     }
                     if ui.small_button("delete").clicked() {
                         state.draft.zones.remove(name);
@@ -1130,6 +1231,32 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         }
                     }
                 });
+                if state.active_zone.as_deref() == Some(name.as_str()) {
+                    let mut commit_rename = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.rename_buf).desired_width(110.0),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            commit_rename = true;
+                        }
+                        if ui.button("Rename").clicked() {
+                            commit_rename = true;
+                        }
+                    });
+                    if commit_rename && state.rename_buf != *name {
+                        let new_name = state.rename_buf.trim().to_string();
+                        match rename_zone(&mut state.draft, name, &new_name) {
+                            Ok(()) => {
+                                state.active_zone = Some(new_name.clone());
+                                state.rename_buf = new_name;
+                                state.status = Some(("Zone renamed".into(), true));
+                            }
+                            Err(e) => state.status = Some((e, false)),
+                        }
+                    }
+                }
                 if state.active_zone.as_deref() == Some(name.as_str())
                     && let Some(z) = state.draft.zones.get_mut(name)
                 {
@@ -1186,6 +1313,7 @@ fn page_device(ui: &mut egui::Ui, state: &mut UiState) {
                         h: 0.2,
                     },
                 );
+                state.rename_buf = name.clone();
                 state.active_zone = Some(name);
             }
         });
@@ -1736,36 +1864,18 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                 egui::Button::new("Save & Apply").fill(Color32::from_rgb(0x89, 0xb4, 0xfa)),
             );
             if save_apply.clicked() {
-                match state.validated() {
-                    Ok(cfg) => {
-                        let text = cfg.to_toml_string().unwrap_or_default();
-                        match fs::write(&state.path, &text) {
-                            Ok(()) => {
-                                state.saved_toml = text;
-                                state.draft = cfg.clone();
-                                state.applied = cfg.clone();
-                                state.status = Some(("Saved and applied".into(), true));
-                                actions.push(UiAction::Apply(Box::new(cfg)));
-                            }
-                            Err(e) => state.status = Some((format!("Save failed: {e}"), false)),
-                        }
-                    }
-                    Err(e) => state.status = Some((format!("Validation failed: {e}"), false)),
+                match state.save_and_apply() {
+                    Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
+                    Err(e) => state.status = Some((e, false)),
                 }
             }
             if ui
                 .add_enabled(valid && apply_enabled, egui::Button::new("Apply"))
                 .clicked()
             {
-                match state.validated() {
-                    Ok(cfg) => {
-                        state.applied = cfg.clone();
-                        state.draft = cfg.clone();
-                        state.status =
-                            Some(("Applied to running session (not saved)".into(), true));
-                        actions.push(UiAction::Apply(Box::new(cfg)));
-                    }
-                    Err(e) => state.status = Some((format!("Validation failed: {e}"), false)),
+                match state.apply_draft() {
+                    Ok(cfg) => actions.push(UiAction::Apply(Box::new(cfg))),
+                    Err(e) => state.status = Some((e, false)),
                 }
             }
             if ui.button("Close").clicked() {
@@ -1833,16 +1943,7 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
     }
 
     // Auto-save valid, dirty drafts without applying them to the running session.
-    if state.auto_save && state.confirm.is_none() && valid && dirty {
-        let text = state.draft_toml();
-        match fs::write(&state.path, &text) {
-            Ok(()) => {
-                state.saved_toml = text;
-                state.status = Some(("Auto-saved (not applied)".into(), true));
-            }
-            Err(e) => state.status = Some((format!("Auto-save failed: {e}"), false)),
-        }
-    }
+    state.auto_save_if_enabled();
     actions
 }
 
@@ -1905,6 +2006,123 @@ mod tests {
         // Confirm close when clean does not ask; direct close.
         st.request_close();
         assert!(st.close);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zone_rename_updates_references_and_rejects_bad_names() {
+        let mut cfg = Config::parse(Config::template()).unwrap();
+        cfg.axes.push(Axis {
+            name: "a".into(),
+            zone: "top-edge".into(),
+            axis: AxisKind::X,
+            fingers: 1,
+            hold_ms: 0,
+            mode: AxisMode::Absolute,
+            step_pct: 1.0,
+            invert: false,
+            label: "A".into(),
+            overlay: false,
+            command: "true".into(),
+        });
+        cfg.sequences.push(Sequence {
+            name: "s".into(),
+            window_ms: 500,
+            command: "true".into(),
+            steps: vec![
+                Trigger {
+                    gesture: parse_gesture("4-finger-tap").unwrap(),
+                    zone: Some("top-edge".into()),
+                    end_zone: None,
+                    gate: None,
+                },
+                Trigger {
+                    gesture: parse_gesture("3-finger-swipe-left").unwrap(),
+                    zone: None,
+                    end_zone: None,
+                    gate: Some(GateConstraint {
+                        zone: "top-edge".into(),
+                        fingers: 1,
+                    }),
+                },
+            ],
+        });
+        rename_zone(&mut cfg, "top-edge", "edge-top").unwrap();
+        assert!(!cfg.zones.contains_key("top-edge"));
+        let z = &cfg.zones["edge-top"];
+        assert_eq!(z.name, "edge-top");
+        assert_eq!(cfg.docks[0].zone, "edge-top");
+        assert_eq!(cfg.axes[0].zone, "edge-top");
+        assert_eq!(cfg.sequences[0].steps[0].zone.as_deref(), Some("edge-top"));
+        assert_eq!(
+            cfg.sequences[0].steps[1].gate.as_ref().unwrap().zone,
+            "edge-top"
+        );
+        // Cycles back through roundtrip validation.
+        assert!(cfg.validated_for_test());
+        assert!(rename_zone(&mut cfg, "edge-top", "bad name").is_err());
+        assert!(rename_zone(&mut cfg, "edge-top", "edge-top").is_ok());
+        rename_zone(&mut cfg, "top-edge", "x").unwrap_err();
+    }
+
+    trait ValidateForTest {
+        fn validated_for_test(&self) -> bool;
+    }
+    impl ValidateForTest for Config {
+        fn validated_for_test(&self) -> bool {
+            self.validate_roundtrip().is_ok()
+        }
+    }
+
+    #[test]
+    fn save_apply_autosave_and_reset_file_semantics() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpt-ui-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let cfg = Config::parse(Config::template()).unwrap();
+        fs::write(&path, cfg.to_toml_string().unwrap()).unwrap();
+        let mut st = UiState::new(&path, &cfg);
+        // Apply without save: updates applied/draft, does not write file or change saved snapshot.
+        st.draft.engine.hold_ms = 650;
+        let applied = st.apply_draft().unwrap();
+        assert_eq!(applied.engine.hold_ms, 650);
+        assert!(!st.apply_enabled() && st.draft.engine.hold_ms == st.applied.engine.hold_ms);
+        assert!(!st.apply_enabled());
+        assert!(st.dirty());
+        assert!(fs::read_to_string(&path).unwrap().contains("hold_ms = 500"));
+        // Save & Apply writes canonical TOML and clears dirty/apply.
+        let _ = st.save_and_apply().unwrap();
+        assert!(!st.dirty() && !st.apply_enabled());
+        let on_disk = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.engine.hold_ms, 650);
+        // Auto save writes valid edits without applying them.
+        st.auto_save = true;
+        st.draft.engine.hold_ms = 700;
+        st.auto_save_if_enabled();
+        assert!(!st.dirty(), "auto-save should mark saved");
+        assert!(st.apply_enabled(), "auto-save must not apply");
+        assert_eq!(st.applied.engine.hold_ms, 650);
+        let on_disk = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.engine.hold_ms, 700);
+        // Invalid drafts block auto-save and leave the file unchanged.
+        st.draft.bindings[0].command = " ".into();
+        st.auto_save_if_enabled();
+        assert!(st.dirty());
+        let on_disk = Config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.engine.hold_ms, 700);
+        // Reset loads template into draft, not applied (auto-save writes defaults when enabled).
+        st.auto_save = false;
+        st.do_reset();
+        assert_eq!(st.draft.engine.hold_ms, 500);
+        assert_eq!(st.applied.engine.hold_ms, 650);
+        assert!(st.apply_enabled());
         fs::remove_dir_all(&dir).unwrap();
     }
 
