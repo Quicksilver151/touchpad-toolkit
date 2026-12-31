@@ -1196,6 +1196,11 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   context on the ARGB window, with premultiplied alpha (`ONE, ONE_MINUS_SRC_ALPHA`),
   matching fountain-of-colors' thin painter approach. No FBO passes, MSAA, readbacks,
   `glFinish`, textures beyond the egui font atlas, or per-frame shader/context creation.
+  Each EGL context owner (HUD painter and settings-window painter) must make **its own**
+  context current before creating/destroying its GL objects; dropping the HUD or applying
+  a config while the settings window is open must never delete the settings window's
+  shader/program/texture namespace (or vice versa). A private-Xvfb regression exercises
+  Save & Apply with the pad map visible and proves the settings window still repaints.
   Backgrounds fill the dock's rounded rectangles; transparent pixels outside them stay
   alpha 0. `[hud]` geometry values are logical pixels at 1× (the reference Xvfb tests
   use 96 dpi; HiDPI scale factors are not guaranteed in the MVP).
@@ -1341,7 +1346,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
   - Text entry supports backspace/delete/select-all/arrows/Home/End/Tab/Escape. The QA
     widget trace (`TOUCHPAD_TOOLKIT_UI_TRACE=1`) names used by tests remain stable across
-    visual restyling.
+    visual restyling. The settings window owns its own EGL context and makes it current
+    before GL object creation/destruction; applying a new config (which destroys and
+    recreates the HUD) must leave the settings painter intact and repainting.
 - **Pages and controls (must cover every TOML setting):**
   - **Device & Pad** — `device.mode` (`auto`/`all`/`name`/`path`) with name/path fields,
     `swap_xy`/`invert_*`, fallback `width_mm`/`height_mm` (read-only detected values when
