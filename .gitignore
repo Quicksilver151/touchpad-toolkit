@@ -1,0 +1,43 @@
+# --- Rust / Cargo -----------------------------------------------------------
+/target/
+**/*.rs.bk
+*.pdb
+
+# --- Build output / native artifacts ---------------------------------------
+/build/
+/out/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+
+# --- Runtime, logs, captures, QA artifacts ---------------------------------
+/runtime/
+/artifacts/
+/captures/
+/qa-out/
+/qa-output/
+/screenshots/
+/tests/tmp/
+*.log
+*.pid
+*.tmp
+
+# --- Local environment / Nix ------------------------------------------------
+.env
+.env.*
+!.env.example
+.direnv/
+result
+result-*
+
+# --- Editors and OS ---------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.code-workspace

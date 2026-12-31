@@ -1,0 +1,479 @@
+# ROADMAP.md — Touchpad Toolkit
+
+Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
+
+**Current gate:** **Phase 0 complete (docs + Nix dev shell).** Phases 1–4 (MVP) are
+planned but **not opened**; application code starts only when the owner explicitly opens
+Phase 1. Post-MVP phases 5–8 are scoped for direction only and each needs an explicit
+spec update + owner go-ahead before work starts. Work top-down; tick an item only when
+its stated verification ran and passed (or record why it could not run; leave unticked).
+
+**Reference target:** Linux/X11 + Qtile 0.33 + picom + polybar (XEmbed tray), primary
+1920×1080 eDP, rustc 1.99.1 via the Phase 0 Nix dev shell, real touchpad
+`ASUP1411:00 093A:200B Touchpad`, host GPU/Mesa via `/run/opengl-driver`. Empty desktop
+is **not** to be modified; live-display QA requires owner permission and restoration.
+
+---
+
+## Phase 0 — Documentation baseline and Nix dev shell (owner request, 2026-12-31)
+
+Goal: lock the product spec, working rules, roadmap, user-facing docs, tracked default
+config, and a reproducible dev environment before any application code. No app code in
+this phase.
+
+- [x] **R0.1** Write the native documentation baseline: `AGENTS.md` (rules, planning
+      gate, dependency approval, testing/verification discipline, pitfalls), `PLAN.md`
+      (program spec: MVP + post-MVP scope, libinput-gestures parity, raw evdev/calibration/
+      CLI, TOML schema, gesture/zone/combo/control semantics, HUD/pad map/axis popup/
+      XEmbed tray, lifecycle, tests and provisional budgets), `ROADMAP.md` (this checklist), `README.md` (pitch, status,
+      requirements, dev shell, config preview, planned CLI, limitations), and tracked
+      annotated `config.toml` (defaults + examples).
+      *Verify:* all docs agree on scope, defaults, gesture grammar, priority rules, CLI,
+      phase numbers, crate set, env-var names, and file layout; `config.toml` parses as
+      TOML and its defaults match `PLAN.md` §5.1; relative links resolve.
+      **Verified 2026-12-31:** `AGENTS.md`, `PLAN.md`, `ROADMAP.md`, `README.md`, and
+      `config.toml` written for the full program scope (sequential/gate combinations,
+      inline absolute/relative axes, axis slider popup, edge scroll/seek/brightness/volume
+      examples). Cross-document checks passed (scope/phase/gating/defaults/grammar/CLI/
+      crate/env-var grep + manual read); all TOML blocks parse with Python `tomllib`
+      (`config.toml`: 5 bindings, 1 dock, 1 zone, all sections present; defaults match
+      PLAN §5.1); README links and section references resolve.
+- [x] **R0.2** Add the Nix development environment: `flake.nix`, `flake.lock` (pinned
+      nixpkgs-unstable rev `23bf3288…`, same pin as fountain-of-colors), `.envrc`
+      (`use flake`), `rust-toolchain.toml` (1.99.1, rustfmt, clippy), `.gitignore`.
+      Dev shell provides Rust/Cargo/rustfmt/clippy, gcc/binutils/make/pkg-config/
+      gitMinimal, libglvnd EGL/GLESv2 + X11/XShape/RandR/Xfixes/xcb/xorgproto headers &
+      libs, Xvfb/xwininfo/xprop/xrandr/xdpyinfo/xdotool/wmctrl/xwd, evtest; host GPU
+      drivers and `/dev/input`/`/dev/uinput` remain host-provided.
+      *Verify:* `nix flake check --no-build`; inside `nix develop -c …`: versions of
+      rustc/cargo/rustfmt/clippy, pkg-config versions for egl/glesv2/x11/xext/xrandr/
+      xfixes, required tools on PATH, a C probe compiles/links EGL+GLES3+X11+XShape+RandR
+      headers/libs, and a private Xvfb starts with `xdpyinfo`/`xrandr` output. No live
+      display touched; no repo artifacts left.
+      **Verified 2026-12-31:** Dev shell closure evaluated
+      (`devShells.x86_64-linux.default` → `/nix/store/q07kdvxjcx2a0n1nlsz7b252nprv2z80-touchpad-toolkit.drv`);
+      `nix flake check --no-build` passes. Inside `nix develop -c bash -lc`:
+      `rustc 1.99.1 (58fc8f9c3 2026-10-13) (built from a source tarball)`,
+      `cargo 1.99.0 (5f94df478 2026-08-27)`, `rustfmt 1.10.0`, `clippy 0.1.99`,
+      `xdotool 4.20260303.1`, `wmctrl 1.07`, `evtest 1.36`;
+      `pkg-config --modversion egl glesv2 x11 xext xrandr xfixes` →
+      `1.5 / 3.2 / 1.8.14 / 1.3.7 / 1.5.5 / 6.0.2`; Xvfb/xwininfo/xprop/xrandr/xdpyinfo/
+      xwd/gcc present. C probe compiled/linked and ran: `headers ok: EGL 1 GLES3 1 X11 11
+      XShape 1 RandR 1`. Private `Xvfb :97 -screen 0 1920x1080x24` (no live display)
+      reported `1920x1080`, root depth 24, RandR current `1920 x 1080`; Xvfb killed and
+      temp dir removed (`private-xvfb-ok`). No touchpad device was opened, no grab was
+      issued, and no real touchpad tests were performed in Phase 0.
+
+**Exit criteria:** R0.1–R0.2 complete; docs/config agree; dev shell verified; no
+application code yet. Phase 1 starts only when the owner explicitly opens it.
+
+---
+
+## Phase 1 — Rust scaffold, config, and pure gesture/zone/combo/control engine
+
+Goal: create the Rust project and make all decision logic deterministic and testable
+without devices, X11, or clocks. References: `PLAN.md` §3–§6, §10.1.
+
+- [ ] **R1.1** Create the Cargo project: `Cargo.toml`, `Cargo.lock`, approved crates only
+      (`evdev`, `serde`, `toml`, `confy`, `x11rb`, `khronos-egl`, `glow`, `egui` 0.29.1
+      default-features=false + default_fonts, `rustix`, `libc`), release profile
+      (`opt-level=3`, LTO, `codegen-units=1`, `panic="abort"`, strip), module skeleton,
+      hand-parsed CLI skeleton (`--help`, `--version`, usage errors exit 2). No behavior
+      stubs claimed as complete.
+      *Verify:* inside `nix develop`: `cargo fmt --check`, `cargo clippy -- -D warnings`,
+      `cargo test` pass; `cargo build --release`; `cargo tree --edges normal` contains only
+      approved crate families; `--help`/`--version` exit 0, unknown args exit 2.
+- [ ] **R1.2** Implement `src/config.rs`: serde schema with defaults (`deny_unknown_fields`),
+      strict validation per PLAN §5.2 for all sections (`device`, `engine` incl.
+      `gate_slop_mm`, `zones`, `hud`, `[[bindings]]` incl. `gate_zone`/`gate_fingers`,
+      `[[sequences]]` steps, `[[axes]]`, `[[docks]]`), zone/gesture/reference checks,
+      collection bounds, colour parsing, `confy` XDG path resolution, `--config`,
+      default-template writing for `init`/first `run`, `check` output (`OK: B bindings,
+      S sequences, A axes, Z zones, D docks`). Add unit tests for defaults, partial
+      configs, every validation category, field-path errors, TOML syntax errors,
+      template round-trip/equality, sequence/axis/gate failures, and unknown keys.
+      `config.toml` must parse with zero warnings and equal the defaults.
+      *Verify:* `cargo test config` covers PLAN §5.2 table; `check` CLI smoke on tracked
+      template and broken samples.
+- [ ] **R1.3** Implement `src/gesture.rs` + `src/zones.rs`: canonical gesture grammar
+      parser/display (swipes 8 dirs, pinches 4 motions, holds + delay, taps; exact 2–5 /
+      1–5 and wildcard rules), binding/sequence-step/axis-with-gate model, zone
+      containment with inclusive boundaries, name validation; tests for every valid/
+      invalid grammar form, wildcard ranges, delays, duplicate names, gate field rules
+      (`gate_fingers` requires `gate_zone`, exact count + gate ≤ 5), axis field defaults,
+      overlap/priority inputs.
+      *Verify:* `cargo test gesture zones` passes with table-driven boundary cases.
+- [ ] **R1.4** Implement `src/engine.rs` ungated candidate state machine, metrics,
+      classification, timeout, and binding resolution per PLAN §6.2–§6.3: upward-count
+      restart, first-lift completion, suppression, hold→tap→pinch/rotate→swipe precedence,
+      spread/rotation, diagonal/rotate enablement from bindings **and sequence steps**,
+      cardinal vs 8-sector swipes, exact/wildcard/zone/order priority, hold largest-delay
+      rule. Tests cover PLAN §10.1 and the default outcomes in §6.6 with explicit
+      timestamps (gate/sequence/control cases follow in later tasks).
+      *Verify:* `cargo test engine` passes; tests include threshold boundaries, staggered
+      landings, added fingers, lifting one by one, timeout, no-diagonal fallback vs
+      diagonal mode, rotation precedence, hold delay matrix, zone/priority matrix, and
+      enabling via sequence steps without standalone bindings.
+- [ ] **R1.5** Implement gate interpretations and gate-anchored simultaneous combinations
+      per PLAN §6.2–§6.3: build ungated + per-constraint gated interpretations at start/
+      restart, fixed gate contacts excluded from active metrics, gate validity/cancellation
+      on each full-count frame, per-gate-tag diagonal/rotation enablement, actionability +
+      gated priority (gate_fingers desc, zone asc) vs ungated fallback, exact single
+      RecognizedGesture selection. Tests cover start-in/out-of-zone, exact `k` contacts,
+      drift > `gate_slop_mm`, leaving zone, gate lifting first, added/removed contacts,
+      overlapping gate constraints, gated diagonal/rotation, gated vs ungated choose/fallback,
+      and actionability without matching binding/step.
+      *Verify:* `cargo test engine gates` passes table-driven cases including the worked
+      gate example in PLAN §6.6.
+- [ ] **R1.6** Implement sequential combinations per PLAN §6.4: per-sequence progress +
+      last timestamp, lazy expiry (`>` window, equal valid), next-step/restart/reset
+      matching, completion selection (longest, config-order tie), resetting all completing
+      sequences, suppressing the final gesture's standalone binding, no self-restart on
+      completing gesture, failed hold-delay/zone/gate steps. Tests cover 2–6 steps, repeated
+      prefixes, shared prefixes, multiple simultaneous completions, window boundaries,
+      expiry, step0 restart, exact/wildcard steps, gate steps, intermediate-step binding
+      behavior, dock/axis contact sequences not advancing combos, and reset on pause/reload.
+      *Verify:* `cargo test engine sequences` passes; worked sequential example in PLAN
+      §6.6 replayed exactly.
+- [ ] **R1.7** Implement inline control semantics per PLAN §6.5 for docks **and axes**:
+      dock-then-axis config-order claim at candidate start/restart, immediate vs pending
+      (`hold_ms`) activation via `advance(now)`, pending drift/count cancel without
+      fallback, common owned behavior, dock selection/commit/events, axis effective-value
+      mapping (clamp + invert), absolute bucket quantization/open update/bucket-change
+      emission, relative accumulator/whole-step coalescing/residual carry/drop, closes
+      without extra dispatch, pause/reload resets, structured events. Tests cover equal-
+      thirds mapping at boundaries, hold timer opening before equal-timestamp lift, count
+      changes while owned, dock-vs-axis priority, axis steps that do/don't divide 100,
+      multi-step frames, edge clamping, zero-contact close, and no dispatch on
+      pause/reload/quit.
+      *Verify:* `cargo test engine controls` passes; trace walkthroughs of PLAN §4.7 and
+      §6.6 examples match expected commits/axis updates.
+- [ ] **R1.8** Implement `src/trace.rs` parser only: comments/blanks, frame lines,
+      non-decreasing timestamps, slot bounds/no duplicates, normalized coordinate bounds,
+      line-numbered errors; unit tests for valid/invalid traces and the PLAN §4.7 fixture.
+      *Verify:* `cargo test trace` passes; no I/O/execution code in the parser.
+
+**Exit criteria:** pure config/gesture/zone/engine/trace layers pass comprehensive tests,
+including sequential combos, gate-anchored combos, dock and absolute/relative axis
+controls; no device, process, or X11 behavior required yet; dependency and style checks
+clean.
+
+---
+
+## Phase 2 — Input adapter, actions, replay, and headless daemon
+
+Goal: prove the core end-to-end on Linux input (synthetic/real) with command execution,
+without X11/HUD/tray. References: `PLAN.md` §4.3–§4.7, §8, §10.1.
+
+- [ ] **R2.1** Implement `src/input.rs`: scan/classify touchpads (MT XY, non-DIRECT,
+      pointer/finger, protocol-B support), `list`, device selection modes (`auto`,
+      `all`, `name`, `path`), calibration normalize→swap→invert, mm geometry from AbsInfo
+      resolution with config fallback, protocol-B slot tracker with tracking-id identity
+      and SYN_REPORT frames, synchronized `evdev::Device` reading, nonblocking drain,
+      device-loss error. Unit tests feed synthetic raw events for slots/reuse/order/frames
+      and calibration/geometry; no real hardware required.
+      *Verify:* `cargo test input` passes; optional `/dev/uinput` synthetic touchpad helper
+      (opt-in, cleans up) env-only device if available; no touchpad grabs.
+- [ ] **R2.2** Implement `src/actions.rs`: `/bin/sh -c` spawn with cwd = config dir,
+      stdin null/inherited stdout+stderr; gesture placeholders for bindings/sequences
+      (final-step sequence context), axis placeholders for axes, dock literal commands;
+      single-pass + shell single-quote escaping; unknown/context-foreign braces untouched;
+      exact numeric formatting (`{value}` 4 dp, `{value_pct}`/`{delta_pct}` 2 dp, integer
+      steps); dry-run logging, async spawn, child table + SIGCHLD/`waitpid(-1, WNOHANG)`
+      reaping, verbose exit logging, shutdown does not kill running commands. Tests with
+      temp-dir fake scripts cover quoting, both placeholder families, cwd, non-blocking,
+      non-zero exit, zombie-free reaping, dry-run executes nothing, and spawn failure
+      logging.
+      *Verify:* `cargo test actions` passes; a fake script writes expected marker files;
+      no live `xdotool`/`wmctrl`/`pactl`/`brightnessctl` invocation.
+- [ ] **R2.3** Implement `replay [--dry-run] [--verbose] TRACE` using the parser, pure
+      engine(s), dock/axis simulation and action executor; headless/no X11. Add trace
+      fixtures for default-config outcomes (PLAN §6.6), zone bindings, pinch/hold/
+      diagonals, gate-anchored combos, sequential combos (completion, expiry, fallback),
+      bottom-edge relative/absolute axis updates, dock selection/commit/cancel, and
+      timeout. Tests assert exact dry-run output (one rendered command per line) and
+      executed fake-script effects.
+      *Verify:* `cargo test replay` + CLI runs on fixtures pass; `replay --dry-run` on a
+      default-config trace prints only the expected commands; invalid config/trace exits 1
+      before execution.
+- [ ] **R2.4** Implement `run` (headless only for this phase), `list`, `check`, `init`,
+      help/version, `--config`, default config auto-creation, single-instance `flock`,
+      SIGINT/SIGTERM self-pipe cleanup, SIGCHLD reaping, exit codes, verbose/dry-run.
+      Integration tests cover CLI usage errors (2), config/device/lock errors (1), init
+      overwrite rules, lock contention, default XDG creation (temp XDG dirs only), and
+      signal shutdown with child cleanup.
+      *Verify:* `cargo test` + CLI integration tests pass; `cargo fmt --check`,
+      `cargo clippy -- -D warnings`; no leftover lock/process after tests.
+- [ ] **R2.5** End-to-end core smoke **without the live touchpad**: use replay fixtures and,
+      when `/dev/uinput` is usable, an opt-in virtual multitouch touchpad to drive
+      `run --headless --dry-run` or fake-script commands through default 3-finger swipe
+      and 4-finger tap gestures; verify one action per release and no duplicate/pending
+      leak. Record "not run — no real hardware QA yet" for the physical touchpad (Phase 4
+      owns real hardware QA).
+      *Verify:* headless smoke script/commands documented in ROADMAP with results; no
+      orphan uinput device, daemon, or child.
+- [ ] **R2.6** Update PLAN/README with any implementation-learned specifics (e.g., exact
+      trace/list output) while preserving behavior; sync roadmap evidence.
+
+**Exit criteria:** default gestures, gate/sequence combos, dock/axis controls, and axis
+commands execute end-to-end from synthetic raw input/replay through real command spawning
+with clean lifecycle; headless daemon works without X11; all pure and integration tests
+pass.
+
+---
+
+## Phase 3 — X11 HUD: quick-actions dock, axis popup, and pad map
+
+Goal: build the overlay renderer/window layer and wire engine outputs to the MVP HUD
+widgets: the top-centre popup slot (quick-actions dock or overlay-enabled axis slider) and
+the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
+
+- [ ] **R3.1** Implement `src/hud/` shared painter/window: adapt fountain-of-colors'
+      thin egui 0.29.1 tessellation/font-atlas + X11/EGL/GLES3 painter; ARGB depth-32
+      override-redirect HUD window with empty XShape input region, skip-taskbar/pager/
+      sticky/above hints, no focus, primary-RandR placement with screen-0 fallback,
+      on-demand paint only, unmap when hidden, lazy EGL/GL init, software-GL opt-in guard,
+      HUD init failure non-fatal. Tests: headless egui layout/paint logic; private-Xvfb
+      script `tests/hud-xvfb.sh` (software-GL env only) verifies window properties,
+      geometry, XShape emptiness, pixels, no idle redraws, hide/unmap, cleanup.
+      *Verify:* `cargo test hud`; script passes on private Xvfb; no live display touched;
+      retained Spleen/fountain-of-colors notices where applicable.
+- [ ] **R3.2** Implement quick-actions dock runtime/state/layout: map engine dock events
+      to HUD visibility, selected index, equal-width items, overflow fit to monitor width,
+      rounded bar/items, theme colours, text clipping, show/hide per commit/cancel/pause/
+      reload; pads-driven selection updates; no fade required. Headless egui tests for
+      layout, selection mapping (equal thirds/12 items), overflow shrink, geometry, and
+      only-on-change repaint. Extend `tests/hud-xvfb.sh` (or `tests/dock-xvfb.sh`) with a
+      trace/uinput-driven run under private Xvfb checking all three item highlights and
+      hide after lift/dock commit command via fake script.
+      *Verify:* tests + script pass; pixels/geometry recorded; no real commands on live
+      display.
+- [ ] **R3.3** Implement the axis slider popup per PLAN §7.3: show the top-centre popup
+      for axes with `overlay = true` on open, shared popup slot with the dock (most
+      recently opened active), horizontal bar at `3*item_width + 2*item_gap` clamped to
+      monitor width, `[hud]` colors/geometry, label + integer percent + accent fill from
+      `value`, relative overlays track current position even without steps, hide/unmap on
+      close, axes with `overlay = false` map no popup. Headless egui tests for layout,
+      fill/label/percent mapping, invert/value edge cases, text clipping, overflow, and
+      only-on-change repaint. Private-Xvfb checks for pixel/geometry changes as values
+      move (yellow/green accent fill fraction and percent label states), hide/unmap, and
+      cleanup.
+      *Verify:* tests + `tests/hud-xvfb.sh` (or `tests/axis-xvfb.sh`) pass with fake-script
+      axis commands; record geometry/pixel evidence.
+- [ ] **R3.4** Implement pad map HUD: toggle/session state hooks (CLI/session field now,
+      tray wiring in Phase 4), pad frame at width_mm:height_mm aspect (≤240 px), zones
+      with labels, live contact dots for first selected device, Paused header, top-right
+      placement margins, updates on frames, keeps showing contacts while paused, hidden
+      by default. Headless layout tests; private-Xvfb pixel/geometry checks for zones,
+      dots, pause label, hide/unmap, cleanup.
+      *Verify:* tests + script pass on private Xvfb using synthetic trace/uinput contacts;
+      record screenshots/statistics in ROADMAP.
+- [ ] **R3.5** Integrate HUD with `run` (non-headless) session: X11 connection, poll
+      integration, engine dock/axis events → HUD, expose/configure handling, transactional
+      reload refresh/theme update, pause/reset hides top-centre popups but preserves
+      pad-map visibility, HUD disabled fallback. Private-Xvfb lifecycle test covering
+      start/hide/show/reload with valid+invalid config and SIGTERM cleanup.
+      *Verify:* `cargo test` + private-Xvfb integration script passes; FD/window counts
+      return to baseline; no leftovers.
+- [ ] **R3.6** Update docs with actual HUD behavior, test commands, and measurements
+      (Xvfb geometry only; no real-GPU claims).
+
+**Exit criteria:** quick-actions dock, axis slider popup, and pad map render and behave
+per PLAN on private Xvfb with synthetic contacts; hidden/unmapped HUD windows do zero
+rendering while idle; all tests pass; no live display used.
+
+---
+
+## Phase 4 — Tray, lifecycle, efficiency, real-desktop QA, and MVP sign-off
+
+Goal: complete the MVP desktop integration, prove robustness/efficiency, verify on the
+owner's real X11 desktop/touchpad, and ship the documented MVP. References: `PLAN.md`
+§4.3, §5.3, §7.5, §8, §10.
+
+- [ ] **R4.1** Implement `src/tray.rs` + `src/tray_font.rs`: native XEmbed tray icon on
+      polled x11rb connection, override-redirect popup menu with Spleen 8×16 glyphs
+      (BSD-2-Clause notice retained), items Pause/Resume gestures, Reload config,
+      Show/Hide pad map, Quit; MANAGER/dock/reparent handling, non-fatal absence/retries,
+      no extra thread/D-Bus/GTK. Private-Xvfb fake-tray test (`tests/tray-xvfb.sh`)
+      covers dock/reparent, each menu action, pause frame/overlay behavior, valid/invalid
+      reload, pad-map toggle, Quit cleanup, tray owner close/reopen re-dock.
+      *Verify:* `cargo test tray`; fake-tray script passes; no leftover icon/window.
+- [ ] **R4.2** Complete lifecycle/robustness per PLAN §8: pause/resume semantics (cancel
+      dock/axis, clear sequence progress, reset engines, all-up gating, pad-map live while
+      paused), transactional reload (validate, pre-open new devices, swap, cancel docks/
+      axes, clear sequences, preserve pause/pad-map), non-blocking action reaping,
+      signal/Quit cleanup, single-instance lock fallback, device-loss cleanup/exit 1,
+      bounded queues/children. Tests cover invalid reload leaving live session/state
+      intact, device selection change, pause-resume with fingers still down, repeated
+      reloads, SIGTERM during open dock/axis (no commit/update), partial sequence cleared
+      on reload, and no orphan processes/locks.
+      *Verify:* unit/integration + private-Xvfb scripts pass; repeat lifecycle matrix
+      recorded.
+- [ ] **R4.3** Efficiency and allocation audit: confirm idle poll blocks without timers,
+      hidden HUD does no GL/X11 paint, visible HUD paints only on changes, touch path
+      reuses buffers/no per-event logging unless verbose, bounded state; add allocator/
+      trace instrumentation only if useful. Measure provisional budgets on the real X11
+      desktop (owner permission) with release binary: 60 s idle, active gesture/axis/HUD
+      updates, stripped binary size, startup, overlay latency, and 10-minute soak;
+      PSS/Private_Dirty/FDs/zombies/leftover windows; record GPU/driver/WM/compositor/
+      display and raw numbers. Lock or bring budget adjustments to the owner before
+      ticking.
+      *Verify:* real-session numbers recorded honestly; Xvfb numbers excluded from budget
+      claims; budgets met or owner-approved.
+- [ ] **R4.4** Finalize README/docs for actual MVP behavior: status, requirements
+      (permissions/udev/input group, compositor, xdotool/wmctrl optional), install/build,
+      CLI, tray/menu, config reference/examples, replay/tracing, tests/benchmarks/QA,
+      limitations (no GUI/capture/layers/Wayland, primary monitor, protocol B, passive
+      pointer side effects, device loss), license/reference notes; sync PLAN/ROADMAP/
+      AGENTS with implementation facts.
+      *Verify:* README commands/keys checked against binary/config; links valid; docs agree.
+- [ ] **R4.5** Real-desktop QA part 1 (owner permission; never alter Qtile/picom/polybar
+      config): run MVP on the live session and verify PLAN §10.2 checklist items 1–10 with
+      the real touchpad: default gestures, quick-actions dock, sequential and gate-anchored
+      combos, axis controls/popups (bottom-edge scroll/seek, left-edge brightness,
+      right-edge volume) using marker/fake scripts unless real system actions are
+      explicitly authorized, overlay above normal/fullscreen windows, tray in polybar, pad
+      map, pause/reload/quit cleanup. Record pass/fail/not-run with evidence; restore
+      focus and close test windows. If live permission/hardware unavailable, record not
+      run and leave unticked.
+      *Verify:* each checklist item has evidence.
+- [ ] **R4.6** MVP sign-off against PLAN §11: all required checks green, budgets locked,
+      real QA recorded, known gaps listed, no untracked test artifacts, docs consistent.
+      *Verify:* evidence summary in ROADMAP; local sign-off note (no tag required).
+
+**Exit criteria:** X11 MVP meets PLAN §11; tray, HUD, config reload, lifecycle, and
+performance are verified; README is user-ready; post-MVP work remains gated.
+
+---
+
+## Phase 5 — v2 configuration GUI (post-MVP, X11, owner-priority)
+
+Goal: add a lightweight egui settings window opened from the tray **Configure…**, editing
+the same TOML schema, reusing the MVP egui/X11/EGL painter (no new GUI framework, no
+`eframe`/`winit`/GTK). Detailed UX/control/budget spec must be added to PLAN §9 before
+implementation; fountain-of-colors §6.5 is the reference for layout, dirty-state, and
+Apply/Save behavior. All tasks unticked until the owner opens the phase.
+
+- [ ] **R5.1** Plan/UX/crate/budget gate: expand PLAN with the GUI specification
+      (window title/class/size, two-pane navigation, pad-map zone editor, control matrix,
+      validation/dirty-state/action semantics, performance impact); confirm approved
+      crate set (reuse `egui` 0.29.1, no new GUI stack) and memory/binary budget with
+      owner.
+      *Verify:* PLAN §9/§10 updated + approved; dependency list unchanged or approved.
+- [ ] **R5.2** Implement managed settings-window lifecycle + backend: tray Configure…
+      opens/focuses one WM-managed X11 window (lazy EGL/EGL surface/context, own polled
+      fd only while open, on-demand repaint, text/pointer/key input, close destroys UI
+      resources while daemon/HUD keep running), cleanup on Quit/SIGTERM.
+      *Verify:* headless egui tests + private-Xvfb script for open/focus/close/reopen,
+      FD/GL object/window cleanup, closed UI adds no idle CPU.
+- [ ] **R5.3** Implement all config controls: device selection/calibration, engine
+      thresholds (incl. `gate_slop_mm`), visual pad-map zone editor (drag/resize/add/delete
+      rectangles with percent fields and pad-map preview), bindings table with
+      gesture/zone/gate/command validation, sequences editor (ordered steps, per-step
+      matcher incl. gate fields, `window_ms`, command), axes editor (zone, axis, fingers,
+      hold, mode, step, invert, label, overlay, command), docks/items editor, HUD
+      theme/colours, advanced raw-TOML view; same validation rules as `check`; apply
+      writes/reloads transactionally via the daemon.
+      *Verify:* headless control-mapping tests for every field/editor action; Xvfb
+      interactive edits/apply/reload tests.
+- [ ] **R5.4** Implement draft/action/status UX: Apply / Save & Apply / Reload from file /
+      Reset defaults / Close, optional Auto save, dirty-state guards, inline validation
+      errors, transactional restart of recognition/HUD on Apply, config write-back to the
+      active path (explicit or XDG).
+      *Verify:* tests for state transitions, file writes, invalid inputs keeping prior
+      active config, no file writes without Save/Auto save; Xvfb script passes.
+- [ ] **R5.5** GUI QA/docs/budgets: private-Xvfb full flows, binary/memory/CPU impact
+      measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
+      *Verify:* evidence recorded; budgets met or owner-adjusted.
+
+**Exit criteria:** owner can configure every MVP feature visually on X11 without editing
+TOML by hand, with the same validation and no hidden config; MVP regressions stay green.
+
+---
+
+## Phase 6 — Exclusive capture and pointer/window dragging (post-MVP)
+
+Goal: support features that need the toolkit to consume touches temporarily, first "four
+finger drag moves the active floating window" plus related continuous pointer/window
+drag actions. Normal gestures, combo combinations, axis controls, and the dock remain
+passive. Requires a capture-safety spec approved before any code.
+
+- [ ] **R6.1** Capture-safety and continuous-gesture spec in PLAN: which modes may grab,
+      when grab/un-grab happens (avoid stale desktop touch state; never mid-gesture unless
+      proven safe), activation/deactivation, error/crash release guarantees, pointer
+      synthesis/EMWH/_NET_WM_MOVERESIZE or XTEST approach, interaction with global
+      bindings and queue, tests/QA. New crates/features (e.g., `x11rb` xtest) require
+      owner approval. No coding before approval.
+- [ ] **R6.2** Implement capture/mode service with guaranteed `EVIOCGRAB` release on every
+      exit path, forced re-sync of desktop pointer state, and tests proving no stuck
+      buttons/touches (private Xvfb/XTEST where possible; real session QA owned).
+- [ ] **R6.3** Implement continuous gesture stream/actions and first targets: four-finger
+      drag moves the active floating window; four-finger tap remains the existing
+      toggle-floating binding; optional pointer-drag action for scripts. Add engine/event
+      tests and Xvfb/XTEST tests; real-desktop QA with owner permission. Document
+      limitations and capture modes.
+- [ ] **R6.4** Docs/performance/regression pass: passive default unchanged, idle budgets
+      met, README/PLAN/ROADMAP synced; owner sign-off.
+
+**Exit criteria:** capture is opt-in, safe, and fully cleaned up; four-finger drag moves
+a floating window on the reference desktop while ordinary mode never grabs.
+
+---
+
+## Phase 7 — Layers, widgets, and numpad (post-MVP, low priority for numpad/LED)
+
+Goal: general touchpad layouts and richer pad-driven overlays. Scope is direction only;
+PLAN §9 must be expanded before opening.
+
+- [ ] **R7.1** Specify layers/modes: named layers with toggled or momentary activation,
+      binding scoping, HUD overlay binding, capture policy, priority vs default bindings/
+      docks, state/reset on pause/reload; arbitrary concurrent gesture groups/multi-zone
+      placement chords (beyond MVP gate-anchored gestures); update PLAN/config schema.
+- [ ] **R7.2** Implement layer engine + tests (activation, layer activator/held gate
+      semantics distinct from MVP gesture gate anchors, scoping, overlays, cleanup) and
+      config/GUI support.
+- [ ] **R7.3** Add pad-driven widgets: radial menu, command grid, generic labelled grid,
+      multi-zone placement chords; optional clickable spawned overlay items if specified.
+- [ ] **R7.4** Built-in numpad layer: 3×4 grid mapping digits/operators/Enter etc. to
+      key events/commands, overlay display, activation gesture, capture/grab as needed;
+      tests and real QA. Investigate the ASUS numpad dot LED separately as a hardware
+      protocol task; do not block the software layer on LED control. Printed pad overlay
+      remains always visible.
+- [ ] **R7.5** Docs/QA/budgets for Phase 7.
+
+**Exit criteria:** layers and pad-driven widgets are composable through TOML (and GUI),
+numpad works without vendor drivers (LED optional/separate), and MVP behavior remains
+green.
+
+---
+
+## Phase 8 — Wayland (backburner, unopened)
+
+Goal: later backend support only after X11 priorities are settled; requires PLAN update
+and owner-approved crates.
+
+- [ ] **R8.1** Backend/spec decision: what Wayland compositors support HUD layer-shell,
+      tray (StatusNotifier vs XEmbed), settings windows, and input reading; split input
+      (evdev remains) from output/tray backends. GNOME/Mutter may remain unsupported for
+      overlays.
+- [ ] **R8.2** Implement isolated Wayland output/tray/window backends without regressing
+      X11; tests on a real wlroots session only when available.
+- [ ] **R8.3** QA/docs/budgets; record unsupported compositors honestly.
+
+---
+
+## Post-MVP backlog (unscheduled)
+
+Polygon/circular zones; per-application/active-window conditions; multiple profiles;
+HUD monitor selection; richer labels/fonts/icons; built-in Qtile/EWMH workspace helpers;
+packaging (NixOS module, udev rule, systemd user unit, autostart); app packaging; user
+documentation site/recipes; automated install script. None may be started without a PLAN
+update and owner go-ahead.
+
+---
+
+## Change log
+
+| Date | Change |
+|---|---|
+| 2026-12-31 | Fresh repository baseline: locked the program spec (libinput-gestures parity + zones + sequential/gate-anchored combinations + inline absolute/relative axes + adjustment popup + quick-actions dock + pad map + XEmbed tray), added tracked `config.toml` and the pinned Nix dev shell, and verified Phase 0 (R0.1–R0.2). History starts here. |
