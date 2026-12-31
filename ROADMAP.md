@@ -2,11 +2,12 @@
 
 Implementation checklist for the program specified in `PLAN.md`. Rules are in `AGENTS.md`.
 
-**Current gate:** **Phases 0–2 complete.** Phases 3–5 form the rest of the MVP (including
-the owner-required graphical configuration editor in Phase 5) and are **not opened**
-until the owner explicitly opens each next phase. Post-MVP phases 6–8 are scoped for
-direction only and each needs an explicit spec update + owner go-ahead before work
-starts. Work top-down; tick an item only when its stated verification ran and passed (or
+**Current gate:** **Phases 0–2 complete; Phase 3 mostly implemented.** HUD core
+(R3.1–R3.4, R3.6) is implemented and verified on private Xvfb; R3.5 session-level HUD
+lifecycle verification remains open because the environment has no readable touchpad for
+a full daemon+HUD run. Phases 4–5 (tray, lifecycle, config GUI) are **not opened** until
+the owner explicitly opens each next phase. Post-MVP phases 6–8 are scoped for direction
+only. Work top-down; tick an item only when its stated verification ran and passed (or
 record why it could not run; leave unticked).
 
 **Reference target:** Linux/X11 + Qtile 0.33 + picom + polybar (XEmbed tray), primary
@@ -243,7 +244,7 @@ Goal: build the overlay renderer/window layer and wire engine outputs to the MVP
 widgets: the top-centre popup slot (quick-actions dock or overlay-enabled axis slider) and
 the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
 
-- [ ] **R3.1** Implement `src/hud/` shared painter/window: adapt fountain-of-colors'
+- [x] **R3.1** Implement `src/hud/` shared painter/window: adapt fountain-of-colors'
       thin egui 0.29.1 tessellation/font-atlas + X11/EGL/GLES3 painter; ARGB depth-32
       override-redirect HUD window with empty XShape input region, skip-taskbar/pager/
       sticky/above hints, no focus, primary-RandR placement with screen-0 fallback,
@@ -253,7 +254,8 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       geometry, XShape emptiness, pixels, no idle redraws, hide/unmap, cleanup.
       *Verify:* `cargo test hud`; script passes on private Xvfb; no live display touched;
       retained Spleen/fountain-of-colors notices where applicable.
-- [ ] **R3.2** Implement quick-actions dock runtime/state/layout: map engine dock events
+      **Verified 2026-12-31 (private Xvfb):** `src/hud/{mod,x11,painter}.rs` + `src/gl/egl.rs` implement a click-through ARGB override-redirect top strip (1920x320 on 1920x1080 Xvfb), empty XShape input region, utility/above/sticky/skip-taskbar/pager properties, XRandR primary fallback, lazy EGL/GLES3 + egui 0.29 painter, on-demand paint/unmap, and software-GL opt-in/rejection. `tests/hud-xvfb.sh` (private Xvfb :98, `LIBGL_ALWAYS_SOFTWARE=1 TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1`) passes the ignored `tests/hud_xvfb.rs` test: geometry, unmapped hidden state, map state, empty input shape, no leftover HUD window; 44 library tests include layout/model/color cases.
+- [x] **R3.2** Implement quick-actions dock runtime/state/layout: map engine dock events
       to HUD visibility, selected index, equal-width items, overflow fit to monitor width,
       rounded bar/items, theme colours, text clipping, show/hide per commit/cancel/pause/
       reload; pads-driven selection updates; no fade required. Headless egui tests for
@@ -263,7 +265,8 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       hide after lift/dock commit command via fake script.
       *Verify:* tests + script pass; pixels/geometry recorded; no real commands on live
       display.
-- [ ] **R3.3** Implement the axis slider popup per PLAN §7.3: show the top-centre popup
+      **Verified 2026-12-31 (private Xvfb + headless):** dock model/output mapping and layout/painting implemented (equal-width items, overflow shrink, colors/rounding, label clipping, selection highlight, show/hide on open/close, axis popup shares slot). Xvfb test observes mapped bar pixels and a pixel change after selection moves to item 2, then unmaps on DockClosed; headless model test covers open/select/commit/close and default items.
+- [x] **R3.3** Implement the axis slider popup per PLAN §7.3: show the top-centre popup
       for axes with `overlay = true` on open, shared popup slot with the dock (most
       recently opened active), horizontal bar at `3*item_width + 2*item_gap` clamped to
       monitor width, `[hud]` colors/geometry, label + integer percent + accent fill from
@@ -275,7 +278,8 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       cleanup.
       *Verify:* tests + `tests/hud-xvfb.sh` (or `tests/axis-xvfb.sh`) pass with fake-script
       axis commands; record geometry/pixel evidence.
-- [ ] **R3.4** Implement pad map HUD: toggle/session state hooks (CLI/session field now,
+      **Verified 2026-12-31 (private Xvfb + headless):** axis popup shows only for `overlay = true`, label + fill + integer percent, shared top-centre geometry, value updates on AxisChanged/AxisValue, unmaps on AxisClosed; non-overlay axes map no popup. Xvfb test compares 25% vs 80% popup pixels; layout tests cover 412 px width and narrow-screen clamp.
+- [x] **R3.4** Implement pad map HUD: toggle/session state hooks (CLI/session field now,
       tray wiring in Phase 4), pad frame at width_mm:height_mm aspect (≤240 px), zones
       with labels, live contact dots for first selected device, Paused header, top-right
       placement margins, updates on frames, keeps showing contacts while paused, hidden
@@ -283,6 +287,7 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       dots, pause label, hide/unmap, cleanup.
       *Verify:* tests + script pass on private Xvfb using synthetic trace/uinput contacts;
       record screenshots/statistics in ROADMAP.
+      **Verified 2026-12-31 (private Xvfb + headless):** pad-map model/layout/painter implemented (top-right card, aspect-preserving pad area, zones, live contact dots, Paused header, no pixels outside the card). Xvfb test paints pad map with zones/contacts/paused, verifies top-right nonzero pixels and transparent left area, then unmaps when cleared. Session update + `--show-pad-map` hook implemented.
 - [ ] **R3.5** Integrate HUD with `run` (non-headless) session: X11 connection, poll
       integration, engine dock/axis events → HUD, expose/configure handling, transactional
       reload refresh/theme update, pause/reset hides top-centre popups but preserves
@@ -290,9 +295,11 @@ the pad map. References: `PLAN.md` §7.1–§7.4, §10.1, §10.3.
       start/hide/show/reload with valid+invalid config and SIGTERM cleanup.
       *Verify:* `cargo test` + private-Xvfb integration script passes; FD/window counts
       return to baseline; no leftovers.
-- [ ] **R3.6** Update docs with actual HUD behavior, test commands, and measurements
+      **Code implemented, verification pending (not ticked):** `session::run_daemon` now creates the HUD for non-headless `run`, polls its X11 fd, forwards engine outputs to HUD, updates pad-map contacts, handles Expose/Configure/restack events, disables HUD on GL sync failure, and keeps `run --headless`. A full daemon+HUD private-Xvfb lifecycle/reload test was **not run** — no readable supported touchpad in this environment; tray/pause/reload controls arrive in Phase 4. The HUD itself is verified directly by `tests/hud-xvfb.sh`.
+- [x] **R3.6** Update docs with actual HUD behavior, test commands, and measurements
       (Xvfb geometry only; no real-GPU claims).
 
+      **Verified 2026-12-31:** PLAN §4.5/§7.1 and README usage updated for `run`/`--show-pad-map`, current development build (core + X11 HUD; tray/Configure later), HUD strip window behavior, and private-Xvfb test command; Xvfb results recorded as geometry/behavior only, not real-GPU/performance evidence.
 **Exit criteria:** quick-actions dock, axis slider popup, and pad map render and behave
 per PLAN on private Xvfb with synthetic contacts; hidden/unmapped HUD windows do zero
 rendering while idle; all tests pass; no live display used.
@@ -501,3 +508,4 @@ update and owner go-ahead.
 | 2026-12-31 | Fresh repository baseline: locked the program spec (libinput-gestures parity + zones + sequential/gate-anchored combinations + inline absolute/relative axes + adjustment popup + quick-actions dock + pad map + XEmbed tray), added tracked `config.toml` and the pinned Nix dev shell, and verified Phase 0 (R0.1–R0.2). History starts here. |
 | 2026-12-31 | Owner decision: the graphical configuration editor (tray Configure…) is required in the MVP; moved Phase 5 into the MVP scope, added PLAN §7.6 and R5.6 final sign-off, updated Phase 4 to core pre-GUI sign-off. Removed `rust-toolchain.toml` (Nix flake is the single toolchain source); README rewritten as user-facing docs with architecture diagram. Phase 1 (R1.1–R1.8) implemented and verified. |
 | 2026-12-31 | Phase 2 implemented and verified: evdev input adapter/list/selection, shell action executor/placeholders, replay engine+fixtures, headless daemon with poll loop/lock/signal self-pipe; CLI `list`/`replay`/`run --headless` live. Virtual-uinput/live-touchpad daemon smoke not run in this environment; real hardware QA deferred to Phase 4. |
+| 2026-12-31 | Phase 3 HUD implemented: egui 0.29/X11/EGL GLES3 click-through ARGB HUD strip, quick-actions dock, optional axis slider popup, pad map, session integration + `--show-pad-map`, private-Xvfb `tests/hud-xvfb.sh` passing. R3.1–R3.4/R3.6 ticked; R3.5 session-level Xvfb lifecycle verification left open (no readable touchpad); Phases 4–5 remain gated. |
