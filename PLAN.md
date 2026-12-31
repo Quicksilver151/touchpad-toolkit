@@ -1285,7 +1285,13 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   explicitly stacked above all normal windows on open, and the tray connection selects
   root `SUBSTRUCTURE_NOTIFY | STRUCTURE_NOTIFY` so `MapNotify`/`ConfigureNotify`/
   `CirculateNotify` for other windows re-raise the menu above newly opened or restacked
-  windows (ignoring its own configure events to avoid feedback loops).
+  windows (ignoring its own configure events to avoid feedback loops). **Stacking
+  priority is tray popup menu > HUD popup/pad map > normal windows:** all app overlay
+  windows (HUD popup, pad map, tray menu) carry an internal `_TOUCHPAD_TOOLKIT_OVERLAY`
+  window property; the HUD re-raise logic ignores map/configure events from any app
+  overlay (so opening/raising the tray menu never causes the HUD to jump above it), while
+  the tray menu still re-raises above HUD windows whenever visible. This prevents
+  z-fighting/flicker when the pad map and tray menu overlap.
 - Left or right click opens the menu:
   - **Configure…** (Phase 5, MVP): opens the settings window, or focuses/raises it if
     already open (§7.6)
@@ -1366,7 +1372,11 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     step editors (each step: gesture + zone/end-zone/gate fields, add/remove/reorder
     within 2–6 steps).
   - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode
-    absolute/relative, step_pct, invert, label, overlay toggle, command.
+    absolute/relative, step_pct, invert, popup label, overlay toggle, command. Each card
+    title shows the axis `name`; the HUD popup shows `label`. New axes default
+    `label = name`, and editing the name in the GUI keeps `label` in sync while it is
+    still auto-derived/empty/generic (`Axis N`); a manually customized label is
+    preserved and can be edited in the "Popup label" field.
   - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
     label/command rows (1–12).
   - **HUD Theme** — all `[hud]` geometry fields, a draggable monitor preview plus percent
@@ -1551,7 +1561,10 @@ implementation and needs owner go-ahead.
   redraw while idle, and cleanup on SIGTERM/Quit/reload/pause. A fake XEmbed tray helper
   (compiled C in a temp dir, as in fountain-of-colors) verifies dock/reparent/menu
   actions: Pause/Resume, Reload config (valid and invalid), Show/Hide pad map, Quit,
-  and that opening a new window above an open menu re-raises the menu above it.
+  and that opening a new window above an open menu re-raises the menu above it. A second
+  Xvfb test overlaps an open menu with the live pad-map HUD window, maps a normal window,
+  pumps both connections, and asserts final stacking menu > pad map > normal window
+  without z-fighting, plus GUI axis name/label sync tests.
 - **Real-desktop QA (owner permission required):** run on the owner's Qtile/picom/polybar
   X11 session. Verify tray icon/menu in polybar, real-touchpad 3-finger focus swipes and
   4-finger tap (with harmless QA commands), quick-actions dock triggered by the top-edge
