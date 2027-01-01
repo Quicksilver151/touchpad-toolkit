@@ -1411,7 +1411,12 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     title shows the axis `name`; the HUD popup shows `label`. New axes default
     `label = name`, and editing the name in the GUI keeps `label` in sync while it is
     still auto-derived/empty/generic (`Axis N`); a manually customized label is
-    preserved and can be edited in the "Popup label" field.
+    preserved and can be edited in the "Popup label" field. In relative mode commands
+    must use `{delta_pct}`, `{delta_steps}`, or `{steps}` (`{value_pct}` is the current
+    absolute axis position); switching a default absolute brightness/volume command to
+    relative automatically rewrites it to the equivalent relative command
+    (`brightnessctl set {delta_pct}%` / a wpctl sign-suffix shell snippet), and a warning
+    is shown when a relative command has no delta/step placeholder.
   - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
     label/command rows (1–12).
   - **HUD Theme** — all `[hud]` geometry fields, a draggable monitor preview plus percent
