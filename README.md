@@ -241,8 +241,8 @@ gesture = "3-finger-swipe-left"
 command = "xdotool key super+Left"
 
 # Enabled by default: side-edge brightness and volume bars with popups.
-# Relative mode uses {delta_pct}/{delta_steps}/{steps}; switching one of the default
-# absolute axes to Relative in the editor rewrites its command automatically.
+# Relative mode keeps a stored level (starts at 50%), so {value_pct} stays the target
+# level while {delta_pct}/{delta_steps}/{steps} describe each detected movement.
 [[axes]]
 name = "brightness"
 zone = "left-edge"
@@ -267,7 +267,8 @@ label = "Volume"
 overlay = true
 command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
-# Relative volume variant (wpctl takes the sign as a suffix: 5.00%+ / 5.00%-):
+# Relative volume variant: each gesture swipes the stored level up/down from 50%
+# and {value_pct} is the new stored target level for the same command.
 # [[axes]]
 # name = "volume"
 # zone = "right-edge"
@@ -278,7 +279,7 @@ command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 # invert = true
 # label = "Volume"
 # overlay = true
-# command = 'd={delta_pct}; case "$d" in +*) wpctl set-volume @DEFAULT_AUDIO_SINK@ "${d#+}%+" ;; *) wpctl set-volume @DEFAULT_AUDIO_SINK@ "${d#-}%-" ;; esac'
+# command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
 [[docks]]
 name = "quick-actions"

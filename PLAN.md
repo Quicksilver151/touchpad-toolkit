@@ -1037,44 +1037,53 @@ divide 100 the top bucket is slightly below 100; e.g. step 3% → buckets 0,3,�
   sliding to x = 0.72 emits `value_pct = 72.00`, `delta_steps = 4`, `delta_pct = 2.00`.
 
 **Relative mode (`mode = "relative"`):** movement along the axis produces accumulated
-signed steps, independent of absolute position.
+signed steps that update a **persistent per-axis stored value** (owner decision
+2027-01-01). The stored value is initialized to `0.5` (50%) when the engine/config
+session is created, survives separate gestures and pause/reset, and is replaced on
+config reload/Apply. It is independent of absolute finger position.
 
-- At open, set `last_value = value` and `accumulator = 0`; **do not emit a command**.
-- On each subsequent frame with contacts, compute the new `value`; let
+- At open, set `last_value = value` (finger effective position) and `accumulator = 0`;
+  emit `AxisOpened { value = stored, value_pct = stored * 100, overlay }`; **do not emit
+  a command yet**. The popup therefore shows the stored level from the first frame.
+- On each subsequent frame with contacts, compute the new finger effective `value`; let
   `delta = value - last_value`, add it to `accumulator`, and set `last_value = value`.
-  While `|accumulator| ≥ step = step_pct / 100`: let
-  `k = floor(|accumulator| / step)` (whole steps), subtract `sign(accumulator) * k * step`
-  from `accumulator` (residual is carried to later frames), and accumulate `k` for this
-  frame's update. At most one update is emitted per frame: if `k ≥ 1`, emit with
-  `steps = k`, `delta_steps = sign * k`, `delta_pct = delta_steps * step_pct`, and
-  `value`/`value_pct` equal to the current effective value (unquantized, rounded for
-  placeholders). If `k == 0`, emit nothing.
-- Clamping at the zone edges means movement beyond the axis travel adds nothing to the
-  accumulator. On close, any residual with `|accumulator| < step` is dropped (no final
-  partial step); no update is emitted on the zero-contact frame.
+  Let `step = step_pct / 100` and `k = floor(|accumulator| / step)` (whole steps). If
+  `k == 0`, emit nothing. Otherwise subtract `sign(accumulator) * k * step` from
+  `accumulator` (residual carried to later frames) and compute
+  `new_stored = clamp(stored + sign * k * step, 0, 1)`; update the persistent stored
+  value when it changes. Emit one `AxisChanged` update per frame with `steps = k`,
+  `delta_steps = sign * k`, `delta_pct = delta_steps * step_pct`, and
+  `value`/`value_pct` equal to `new_stored`/`new_stored * 100` (so `{value_pct}` in a
+  command such as `wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%` applies the new
+  stored level). If clamping leaves the stored value unchanged at a boundary, no command
+  is emitted (the accumulated steps are still consumed; the residual rule is unchanged).
+- Clamping at the zone edges means finger movement beyond the axis travel adds nothing
+  to the accumulator. On close, any residual with `|accumulator| < step` is dropped (no
+  final partial step); no update is emitted on the zero-contact frame.
 - Example: `step_pct = 3.0`, zone spanning the pad x-axis (`zone.x = 0`, `zone.w = 100`),
-  `invert = false`: opening at x = 0.10 emits nothing; sliding to x = 0.22 adds 0.12 →
-  `k = 4` steps → one update with `steps = 4`, `delta_steps = +4`, `delta_pct = 12.00`,
-  `value_pct = 22.00`; sliding back to x = 0.04 adds −0.18 → `k = 6` steps → `steps = 6`,
-  `delta_steps = -6`, `delta_pct = -18.00`, `value_pct = 4.00`; residual 0.00.
-  A bottom-edge vertical scroll command can use
+  `invert = false`, stored value 0.50: opening at x = 0.10 emits nothing; sliding to
+  x = 0.22 adds 0.12 → `k = 4` steps → stored becomes 0.62, one update with `steps = 4`,
+  `delta_steps = +4`, `delta_pct = 12.00`, `value_pct = 62.00`; sliding back to x = 0.04
+  adds −0.18 → `k = 6` steps → stored becomes 0.44, `steps = 6`, `delta_steps = -6`,
+  `delta_pct = -18.00`, `value_pct = 44.00`; lifting and starting a new gesture keeps
+  stored 0.44. A bottom-edge vertical scroll command can use
   `if [ {delta_steps} -gt 0 ]; then xdotool click --repeat {steps} 5; else xdotool click
   --repeat {steps} 4; fi` (right/down-positive → wheel down/up; swap 4/5 to taste).
 - A seek-style relative command can pass `{delta_pct}` to a script (e.g. interpret the
-  signed percent as percent of the media duration); an absolute seek command can pass
-  `{value_pct}`. Brightness/volume popups use absolute axes with `{value_pct}` (e.g.
-  `brightnessctl set {value_pct}%`, `wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`).
-  These tools/scripts are user-configured commands; the toolkit injects no keys or media
-  controls itself.
+  signed percent as percent of the media duration); state/level commands can use
+  `{value_pct}` for the new stored level (e.g. `brightnessctl set {value_pct}%`,
+  `wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`) or `{delta_pct}` with tool-native
+  relative syntax. These tools/scripts are user-configured commands; the toolkit injects
+  no keys or media controls itself.
 
 **Outputs and overlays.** An axis emits `AxisOpened { axis, value_pct, overlay }` and,
 for every command-triggering update, `AxisChanged { axis, value_pct, steps, delta_steps,
 delta_pct }` plus the corresponding rendered command dispatch; `AxisClosed { axis }` on
 close or cancel. The absolute-mode opening update is dispatched together with
-`AxisOpened`. Relative mode emits no `AxisChanged` until steps accumulate. The HUD shows
-a popup slider for the axis only when `overlay = true` (value shown is the current
-emitted/effective value; relative overlay may update its displayed position each frame
-even when no command step is emitted). With several devices, each engine owns its
+`AxisOpened`. Relative mode emits no `AxisChanged` until steps accumulate, then reports
+the updated stored value. The HUD shows a popup slider for the axis only when
+`overlay = true` (value shown is the stored/emitted value; relative popup updates on
+step changes and AxisOpened, not on sub-step finger jitter). With several devices, each engine owns its
 controls independently; the top-centre HUD shows the most recently opened active
 top-centre popup (dock, or axis with `overlay = true`; an axis with `overlay = false`
 does not claim the HUD), while a still-owned control on another device keeps running and
@@ -1411,12 +1420,10 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     title shows the axis `name`; the HUD popup shows `label`. New axes default
     `label = name`, and editing the name in the GUI keeps `label` in sync while it is
     still auto-derived/empty/generic (`Axis N`); a manually customized label is
-    preserved and can be edited in the "Popup label" field. In relative mode commands
-    must use `{delta_pct}`, `{delta_steps}`, or `{steps}` (`{value_pct}` is the current
-    absolute axis position); switching a default absolute brightness/volume command to
-    relative automatically rewrites it to the equivalent relative command
-    (`brightnessctl set {delta_pct}%` / a wpctl sign-suffix shell snippet), and a warning
-    is shown when a relative command has no delta/step placeholder.
+    preserved and can be edited in the "Popup label" field. Relative mode updates a
+    persistent stored level and exposes it through `{value_pct}`/`{value}` plus the
+    per-update `{delta_pct}`/`{delta_steps}`/`{steps}` tokens, so commands do not need to
+    be rewritten when switching between absolute and relative.
   - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
     label/command rows (1–12).
   - **HUD Theme** — all `[hud]` geometry fields, a draggable monitor preview plus percent
