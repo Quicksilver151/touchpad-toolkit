@@ -27,11 +27,15 @@ built around **absolute position detection**.
     remaining fingers perform a swipe, pinch, hold, or tap
 - **Edge controls (inline axes)**
   - Drag along a zone to produce an absolute or relative value
-  - Bottom-edge drag for vertical scrolling, media seek to an absolute or relative
-    position, or any scripted control
-  - Left-edge drag for brightness, right-edge drag for volume — all driven by commands
-    or scripts you configure
-  - Optional small popup while adjusting, showing label, fill bar, and percentage
+  - **Native media seek** on the default bottom edge: one-finger horizontal drag scrubs
+    the active MPRIS2 player (browsers, VLC, mpv + `mpv-mpris`) in absolute timeline mode
+    or fixed-time-step relative mode
+  - Left-edge drag for brightness, right-edge drag for volume — driven by commands or
+    scripts you configure
+  - `on_leave` setting when the finger drifts out of the trigger zone: `continue`,
+    `cancel`, or (media seek) `undo` back to the starting playback position
+  - Optional small popup while adjusting: label/fill/percentage for command axes, or
+    track title + elapsed/total time + timeline for media seek
 - **Graphical configuration editor (MVP)**
   - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
     lavender accent, sidebar navigation, card sections, and a sticky status/action footer,
@@ -72,13 +76,14 @@ built around **absolute position detection**.
 | 4-finger tap | `xdotool key super+Escape` — toggle floating window |
 | `4-finger-swipe-up`, then `3-finger-swipe-left` within 900 ms | Run a combo command; the final swipe's standalone binding is suppressed |
 | One anchor finger in `bottom-left` while two fingers swipe left | Run a gated command; the anchor must stay in its zone within 10 mm, otherwise the normal 3-finger binding applies |
-| Bottom-edge horizontal drag | Vertical scrolling via `xdotool click --repeat {steps} 5/4`, or any script |
-| Bottom-edge 3-finger horizontal drag | Seek media to `{value_pct}` (absolute) or by `{delta_pct}` (relative), with a optional "Seek" popup |
+| One-finger bottom-edge horizontal drag | Native media seek (absolute timeline position by default; relative fixed-time steps optional), with optional media popup; leaving the zone can cancel or undo |
+| Bottom-edge horizontal scripted drag | Vertical scrolling via `xdotool click --repeat {steps} 5/4`, or any script (commented sample) |
 | Left-edge / right-edge vertical drag | Brightness / volume via `brightnessctl` / `wpctl` (top = high, with popup) |
 
-The first three rows are enabled in the default [`config.toml`](config.toml). Combo,
-gate, axis, seek, brightness, and volume examples are commented templates ready to
-enable.
+The focus swipes, four-finger tap, quick-actions dock, side-edge brightness/volume bars,
+and one-finger bottom-edge media seek are enabled in the default
+[`config.toml`](config.toml). Combo, gate, and scripted scroll examples are commented
+templates ready to enable.
 
 ## How it works
 
@@ -97,16 +102,17 @@ enable.
   │  zones · gate-anchored simultaneous combos · sequential combos         │
   │  inline controls: quick-actions dock · absolute/relative axes          │
   └───────┬───────────────────────────────┬─────────────────────────┬──────┘
-          │ commands                      │ HUD state               │ raw contacts + zones
+          │ commands / media intents      │ HUD state               │ raw contacts + zones
           ▼                               ▼                         ▼
   ┌────────────────┐        ┌──────────────────────────┐   ┌─────────────────────┐
   │ Action runner  │        │ Top-centre popup slot    │   │ Pad map overlay     │
-  │ /bin/sh -c     │        │ quick-actions dock or    │   │ (top-right, on      │
-  │ placeholders   │        │ axis slider popup        │   │  toggle from tray)  │
+  │ /bin/sh -c     │        │ dock · axis · media card │   │ (top-right, on      │
+  │ placeholders   │        │                          │   │  toggle from tray)  │
   └───────┬────────┘        └──────────────────────────┘   └─────────────────────┘
           │ async children (reaped)     click-through X11 overlays, above windows
           ▼
   xdotool · wmctrl · brightnessctl · wpctl · your scripts
+  Media seek worker (optional thread): MPRIS2 over session D-Bus → player
 
   ┌────────────────────────── XEmbed systray ───────────────────────────────┐
   │  Pause/Resume gestures · Reload config · Show/Hide pad map · Quit       │
@@ -130,9 +136,13 @@ desktop stack; it does not replace libinput, the window manager, or your cursor.
 - `libX11` for the settings window's keyboard/XIM text input (already present on X11 desktops).
 - An XEmbed system tray host for the tray icon (for example polybar's tray).
 - `/bin/sh` and whatever commands/tools you configure: `xdotool`, `wmctrl`,
-  `brightnessctl`, `wpctl`, media scripts, or your own scripts. These are not bundled;
-  the toolkit itself only runs the commands you write. The default config enables
-  left-edge **Brightness** (`brightnessctl`) and right-edge **Volume** (`wpctl`) axes.
+  `brightnessctl`, `wpctl`, or your own scripts. These are not bundled; the toolkit
+  itself only runs the commands you write. The default config enables left-edge
+  **Brightness** (`brightnessctl`) and right-edge **Volume** (`wpctl`) axes.
+- For the default bottom-edge **Seek** axis: a session D-Bus with an MPRIS2-capable
+  player. Firefox, Chromium/Chrome-based browsers, and VLC expose MPRIS themselves
+  (when a site uses the Media Session API); **mpv needs the `mpv-mpris` plugin**.
+  Media backend absence is non-fatal: all other gestures and axes still work.
 
 ## Build
 
@@ -281,6 +291,24 @@ command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 # overlay = true
 # command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
+# Enabled by default: one-finger bottom-edge native MPRIS2 seek with popup.
+# Switch mode to "relative" and add seek_step_ms (100..=60000) for fixed time steps.
+[media]
+player = "auto"
+
+[[axes]]
+name = "seek"
+zone = "bottom-edge"
+axis = "x"
+fingers = 1
+hold_ms = 0
+action = "media_seek"
+mode = "absolute"
+step_pct = 0.5
+on_leave = "undo"
+label = "Seek"
+overlay = true
+
 [[docks]]
 name = "quick-actions"
 zone = "top-edge"
@@ -382,17 +410,18 @@ label = "Volume"
 overlay = true
 command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
-# Bottom-edge three-finger drag -> absolute media seek with popup
+# Native media seek (same action as the default bottom-edge axis)
 [[axes]]
 name = "seek"
 zone = "bottom-edge"
 axis = "x"
-fingers = 3
-mode = "absolute"
+fingers = 1
+action = "media_seek"
+mode = "absolute"       # or "relative" with seek_step_ms = 5000
 step_pct = 0.5
+on_leave = "undo"       # continue | cancel | undo (undo only for media_seek)
 label = "Seek"
-overlay = true
-command = "/home/you/.local/bin/media-seek --percent {value_pct}"
+overlay = true          # optional media popup with title + time + timeline
 ```
 
 - **Sequences**: the next step must complete within `window_ms` of the previous step's
@@ -408,10 +437,22 @@ command = "/home/you/.local/bin/media-seek --percent {value_pct}"
     inverted). **Absolute** mode emits on open and whenever the quantized `step_pct`
     bucket changes. **Relative** mode accumulates movement into whole `step_pct` steps,
     emits at most one update per frame (`{steps}`, signed `{delta_steps}`,
-    `{delta_pct}`), and drops any sub-step remainder on release.
-  - `overlay = true` shows the small top-centre popup slider (label, fill, percent) while
-    active; `overlay = false` (for example scrolling) shows nothing. The popup slot is
-    shared with the quick-actions dock.
+    `{delta_pct}`), and drops any sub-step remainder on release. Relative command axes
+    keep a persistent per-axis stored level (starting at 50%).
+  - `action = "media_seek"` turns the axis into a native MPRIS2 timeline scrub instead
+    of a shell command. Absolute mode maps `step_pct` buckets to the track duration;
+    relative mode starts at the current position and moves by `seek_step_ms` for each
+    accumulated pointer step. `[media] player = "auto"` chooses a playing seekable
+    player, then the most recently active paused one; or set an exact
+    `org.mpris.MediaPlayer2.*` bus name. Release commits the final seek; pause/reload/quit
+    cancel without a final seek.
+  - `on_leave = "continue" | "cancel" | "undo"` decides what happens when the contact
+    centroid leaves the trigger zone after opening. `cancel` stops emitting/seeking and
+    suppresses the rest of the touch; `undo` (media seek only) also seeks back to the
+    playback position captured at gesture start.
+  - `overlay = true` shows the small top-centre popup while active: slider (label, fill,
+    percent) for command axes, or title + elapsed/total time + timeline for media seek.
+    `overlay = false` shows nothing. The popup slot is shared with the quick-actions dock.
   - `hold_ms > 0` requires the fingers to rest in the zone, within `tap_slop_mm`, for
     that long before the control opens.
   - Pause, reload, and quit close controls without committing or sending further
@@ -444,9 +485,13 @@ untouched.
 - Sequence steps match at gesture completion; intermediate steps may still fire their own
   bindings, and there is no HUD indicator for pending sequences.
 - Axis controls dispatch at most one command per frame per axis (multiple relative steps
-  are coalesced into `{steps}`) and are quantized by `step_pct`. There are no built-in
-  scroll, media, volume, or brightness backends — your commands and scripts perform
-  those effects.
+  are coalesced into `{steps}`) and are quantized by `step_pct`. Scroll, volume, and
+  brightness are user commands/scripts; **media seek** is the one native backend.
+  MPRIS support depends on the app (mpv requires `mpv-mpris`; browsers need Media Session
+  support and some sites ignore seek calls); play/pause/next and media keys are not
+  included. Media popup titles use the existing UI font, so non-Latin glyph coverage is
+  limited. The one-finger default bottom-edge zone claims touches that start in the
+  bottom 12% of the pad, so adjust `fingers`/the zone if that conflicts with your use.
 - Axis popups and the quick-actions dock share one top-centre slot; only the most
   recently opened active one is shown.
 - Overlay transparency needs a compositor; labels use the default egui font coverage.

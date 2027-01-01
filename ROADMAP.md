@@ -426,6 +426,27 @@ tasks unticked until the owner opens the phase.
       throttling/coalescing and undo, media HUD popup, settings controls, mock-MPRIS
       integration tests, documentation. Real browser/VLC/mpv QA requires owner
       permission.
+      **Implemented; private verification passing, real-app QA not run (unticked):**
+      `src/media.rs` pure `MediaController` (timestamped position extrapolation, player
+      selection playing > recent paused, explicit bus override, track/owner identity
+      cancellation, 80 ms seek coalescing with one in-flight, release final commit,
+      cancel/leave-undo restore, stale-ack handling) plus one zbus 6 worker thread with
+      `eventfd` wakeup into the main poll loop (no Tokio; 1 s D-Bus method timeout;
+      SetPosition then Seek fallback only on explicit FDO/MethodError). Config/engine/HUD/
+      settings support `action = command|media_seek`, `[media] player`, `on_leave`,
+      relative `seek_step_ms` (100..=60000, default 5000), media popup title/time/timeline,
+      and `AxisClosed { committed }`/`AxisLeft { undo }`; default config has active
+      bottom-edge one-finger `seek` with popup and undo. Verified: 71 lib tests (engine
+      media absolute/relative + leave modes, config validation/roundtrip, pure media
+      controller, HUD media model/time formatting), 2 CLI + 5 integration tests, clippy/fmt
+      clean, private-session-bus mock MPRIS test (`tests/media-mpris.sh`: auto selection,
+      SetPosition, Seeked snapshot update, explicit SetPosition failure -> Seek fallback),
+      private-Xvfb `hud-xvfb` media card geometry (412x64) and paint/update pixels, and
+      all config-ui/hud/tray/daemon Xvfb suites pass. Release rebuilt: 4,916,344 B
+      (previous 4,006,904 B; +909,440 B from zbus 6.12/async stack). Real Firefox/Chromium
+      YouTube, VLC, and mpv+`mpv-mpris` seek QA, active-media soak, and PSS/RSS/FD
+      measurements on the desktop session are **not run — requires owner live-session
+      permission and real media apps**. Keep unticked until those are done.
 - [ ] **R5.5** GUI QA/docs/budgets: private-Xvfb full flows, binary/memory/CPU impact
       measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
       *Verify:* evidence recorded; budgets met or owner-adjusted.
@@ -548,3 +569,4 @@ update and owner go-ahead.
 | 2027-01-01 | Fix (owner report): relative axis mode appeared broken with default absolute commands. Auto-rewrite default brightness/volume commands when mode=relative (wpctl suffix-sign shell snippet / brightnessctl delta), show warning if relative command lacks delta/steps placeholders, document relative wpctl syntax; replay dry-run verifies command rendering. PLAN/README updated; 60 lib tests + all Xvfb suites pass. |
 | 2027-01-01 | Owner clarification/fixes: relative axis mode is stateful per-axis (stored value starts 50%, persists across gestures/pause/reset, updated by accumulated steps; AxisOpened/AxisChanged report stored level so existing `{value_pct}` commands work); removed command rewriting/warning. Text input: real Xlib key-event path with XIM callbacks style, `XFilterEvent(None)` required for Xlib re-injection, original modifier-state memory, callbacks preedit support; verified fcitx5+mozc inactive typing/paste/copy and active Mozc commit (typed `a` + space committed Japanese `あ` into a binding field under private Xvfb). 59 lib tests + all Xvfb suites pass; release rebuilt. |
 | 2027-01-01 | Owner request: add native media seeking on a bottom-aligned edge. Spec updated (PLAN §1/§3/§4/§5/§6.5.3/§7.3/§10.1): MPRIS2 backend via zbus 6 plain-Rust worker, per-axis `action = command|media_seek`, absolute/relative timeline scrub, optional media popup, `[media] player = auto|exact bus`, `on_leave = continue|cancel|undo`, one-finger default bottom-edge seek axis enabled in the default config. Added R5.7 for implementation/verification. |
+| 2027-01-01 | Implemented R5.7 media seek (private verification): zbus 6 MPRIS worker + pure controller, media-seek axis action with absolute/relative timeline and undo/cancel on leaving the zone, one-finger default bottom-edge Seek axis with media popup, `[media] player` setting, GUI controls, mock private-bus MPRIS and HUD Xvfb tests, README updates. Release 4,916,344 B. Real browser/VLC/mpv QA and desktop budgets remain not run (owner permission); R5.7 unticked. |

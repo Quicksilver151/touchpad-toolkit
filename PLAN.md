@@ -1485,8 +1485,10 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   - **Sequences** — list of `[[sequences]]` with name, `window_ms`, command, and ordered
     step editors (each step: gesture + zone/end-zone/gate fields, add/remove/reorder
     within 2–6 steps).
-  - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode Media-seek axes expose an Action selector (`command`/`media_seek`), conditional Command vs. Seek step (ms) field, mode, `on_leave`, overlay, and `[media] player` override (`auto` or exact bus name).
-    absolute/relative, step_pct, invert, popup label, overlay toggle, command. Each card
+  - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode
+    absolute/relative, step_pct, invert, popup label, overlay toggle, command, plus
+    Action (`command`/`media_seek`), `on_leave`, conditional Seek step (ms), and
+    `[media] player` override (`auto` or exact bus name). Each card
     title shows the axis `name`; the HUD popup shows `label`. New axes default
     `label = name`, and editing the name in the GUI keeps `label` in sync while it is
     still auto-derived/empty/generic (`Axis N`); a manually customized label is
