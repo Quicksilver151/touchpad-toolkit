@@ -78,6 +78,7 @@ pub struct EngineConfig {
     pub hold_slop_mm: f64,
     pub gate_slop_mm: f64,
     pub timeout_ms: u64,
+    pub lock_pointer: bool,
 }
 
 impl Default for EngineConfig {
@@ -92,6 +93,7 @@ impl Default for EngineConfig {
             hold_slop_mm: 8.0,
             gate_slop_mm: 10.0,
             timeout_ms: 1500,
+            lock_pointer: false,
         }
     }
 }
@@ -338,6 +340,7 @@ struct RawEngine {
     hold_slop_mm: f64,
     gate_slop_mm: f64,
     timeout_ms: u64,
+    lock_pointer: bool,
 }
 
 impl Default for RawEngine {
@@ -352,6 +355,7 @@ impl Default for RawEngine {
             hold_slop_mm: 8.0,
             gate_slop_mm: 10.0,
             timeout_ms: 1500,
+            lock_pointer: false,
         }
     }
 }
@@ -703,6 +707,7 @@ impl Config {
                 hold_slop_mm: self.engine.hold_slop_mm,
                 gate_slop_mm: self.engine.gate_slop_mm,
                 timeout_ms: self.engine.timeout_ms,
+                lock_pointer: self.engine.lock_pointer,
             },
             media: RawMedia {
                 player: self.media.player.clone(),
@@ -894,6 +899,7 @@ impl Config {
                     r.timeout_ms
                 )));
             },
+            lock_pointer: r.lock_pointer,
         };
 
         // Media.
@@ -1323,7 +1329,13 @@ mod tests {
     fn tracked_template_parses_with_expected_defaults() {
         let c = Config::parse(Config::template()).unwrap();
         assert_eq!(c.device, DeviceConfig::default());
-        assert_eq!(c.engine, EngineConfig::default());
+        assert_eq!(
+            c.engine,
+            EngineConfig {
+                lock_pointer: true,
+                ..EngineConfig::default()
+            }
+        );
         assert_eq!(c.hud, HudConfig::default());
         assert_eq!(c.media, MediaConfig::default());
         assert_eq!(c.zones.len(), 4);
@@ -1781,6 +1793,18 @@ mod tests {
             let e = parse_err(&text);
             assert!(e.contains(needle), "expected {needle:?} in {e:?}");
         }
+    }
+
+    #[test]
+    fn lock_pointer_defaults_and_roundtrips() {
+        let c = Config::parse("").unwrap();
+        assert!(!c.engine.lock_pointer);
+        let c = Config::parse("[engine]\nlock_pointer=true\n").unwrap();
+        assert!(c.engine.lock_pointer);
+        let r = c.validate_roundtrip().unwrap();
+        assert!(r.engine.lock_pointer);
+        let tmpl = Config::parse(Config::template()).unwrap();
+        assert!(tmpl.engine.lock_pointer);
     }
 
     #[test]

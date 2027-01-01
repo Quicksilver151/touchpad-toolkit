@@ -32,6 +32,7 @@ hold_ms = 500
 hold_slop_mm = 8.0
 gate_slop_mm = 10.0    # max drift of a held anchor finger for simultaneous combinations
 timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no timeout
+lock_pointer = true    # confine the X11 pointer while an axis/dock/potential gesture is active
 # cooldown_ms is intentionally absent: a completed sequence always requires all
 # contacts to lift before the next sequence can start.
 

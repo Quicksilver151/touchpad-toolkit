@@ -219,6 +219,67 @@ impl Engine {
         matches!(self.state, State::Idle)
     }
 
+    /// True while this device is using (or could be about to use) a configured
+    /// axis/dock or a non-tap gesture, so the session can confine the X11 pointer.
+    pub fn wants_pointer_lock(&self) -> bool {
+        match &self.state {
+            State::AxisOwned(_) | State::DockOwned(_) => true,
+            State::Tracking(tr) => tr.pending.is_some() || self.tracking_may_gesture(tr),
+            State::Idle | State::Suppressed => false,
+        }
+    }
+
+    fn tracking_may_gesture(&self, tr: &Tracking) -> bool {
+        if tr.total == 0 {
+            return false;
+        }
+        for trigger in self.consumers() {
+            // Pure taps do not move the pointer; everything else (swipe/pinch/hold)
+            // can be a gesture in progress from candidate start.
+            if matches!(trigger.gesture.kind, GestureKind::Tap) {
+                continue;
+            }
+            let (active_count, start) = if let Some(gate) = &trigger.gate {
+                let Some(gs) = tr
+                    .gates
+                    .iter()
+                    .find(|gs| gs.valid && &gs.constraint == gate)
+                else {
+                    continue;
+                };
+                let gate_ids: BTreeSet<i32> = gs.gate_starts.iter().map(|c| c.id).collect();
+                let active: Vec<Contact> = tr
+                    .start_contacts
+                    .iter()
+                    .filter(|c| !gate_ids.contains(&c.id))
+                    .cloned()
+                    .collect();
+                let Some(c) = centroid(&active) else { continue };
+                (active.len(), c)
+            } else {
+                let Some(c) = centroid(&tr.start_contacts) else {
+                    continue;
+                };
+                (tr.start_contacts.len(), c)
+            };
+            if active_count == 0 || active_count > 5 {
+                continue;
+            }
+            if let Some(n) = trigger.gesture.fingers
+                && n as usize != active_count
+            {
+                continue;
+            }
+            if let Some(zone) = &trigger.zone
+                && !self.zone_contains(zone, start)
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
     fn mm(&self, dx: f64, dy: f64) -> (f64, f64) {
         (dx * self.pad_w, dy * self.pad_h)
     }
@@ -1840,6 +1901,77 @@ overlay=true
                 committed: false
             }]
         );
+    }
+
+    #[test]
+    fn pointer_lock_wanted_for_axes_gestures_and_pending_controls() {
+        // No configured gesture/axis: no lock.
+        let mut idle = engine("");
+        assert!(!idle.wants_pointer_lock());
+        let _ = idle.on_frame(0, &fr(&[(0, 1, 0.5, 0.9)]));
+        assert!(!idle.wants_pointer_lock());
+
+        // Tap-only config never locks.
+        let mut tap = engine("[[bindings]]\ngesture=\"2-finger-tap\"\ncommand=\"x\"\n");
+        let _ = tap.on_frame(0, &fr(&[(0, 1, 0.4, 0.5), (1, 2, 0.6, 0.5)]));
+        assert!(!tap.wants_pointer_lock());
+
+        // 3-finger swipe locks only while 3 contacts are tracking (not 1/2).
+        let swipe_cfg = "[[bindings]]\ngesture=\"3-finger-swipe-left\"\ncommand=\"x\"\n";
+        let mut swipe = engine(swipe_cfg);
+        let _ = swipe.on_frame(0, &fr(&[(0, 1, 0.7, 0.5)]));
+        assert!(!swipe.wants_pointer_lock());
+        let _ = swipe.on_frame(10, &fr(&[(0, 1, 0.7, 0.5), (1, 2, 0.6, 0.5)]));
+        assert!(!swipe.wants_pointer_lock());
+        let _ = swipe.on_frame(
+            20,
+            &fr(&[(0, 1, 0.7, 0.5), (1, 2, 0.6, 0.5), (2, 3, 0.5, 0.5)]),
+        );
+        assert!(swipe.wants_pointer_lock());
+        // Lifting one finger completes/suppresses; no longer active.
+        let _ = swipe.on_frame(30, &fr(&[(0, 1, 0.4, 0.5), (1, 2, 0.3, 0.5)]));
+        assert!(!swipe.wants_pointer_lock());
+
+        // Zone-constrained gesture only locks when the start centroid matches its zone.
+        let zoned = "[[bindings]]\ngesture=\"2-finger-swipe-up\"\nzone=\"top\"\ncommand=\"x\"\n";
+        let mut z = engine(zoned);
+        let outside = fr(&[(0, 1, 0.4, 0.6), (1, 2, 0.6, 0.6)]);
+        let _ = z.on_frame(0, &outside);
+        assert!(!z.wants_pointer_lock());
+        let _ = z.on_frame(100, &[]);
+        let inside = fr(&[(0, 1, 0.4, 0.05), (1, 2, 0.6, 0.05)]);
+        let _ = z.on_frame(200, &inside);
+        assert!(z.wants_pointer_lock());
+
+        // Gate-anchored gesture needs exactly one start contact in the gate zone.
+        let gated = "[[bindings]]\ngesture=\"2-finger-swipe-left\"\ngate_zone=\"left\"\ngate_fingers=1\ncommand=\"x\"\n";
+        let mut g = engine(gated);
+        let no_gate = fr(&[(0, 1, 0.5, 0.5), (1, 2, 0.6, 0.5), (2, 3, 0.7, 0.5)]);
+        let _ = g.on_frame(0, &no_gate);
+        assert!(!g.wants_pointer_lock());
+        let _ = g.on_frame(100, &[]);
+        let with_gate = fr(&[(0, 1, 0.05, 0.5), (1, 2, 0.5, 0.5), (2, 3, 0.6, 0.5)]);
+        let _ = g.on_frame(200, &with_gate);
+        assert!(g.wants_pointer_lock());
+
+        // Pending and opened axes lock; leave/cancel/reset release.
+        let axis_cfg = "[[axes]]\nname=\"v\"\nzone=\"bottom-left\"\naxis=\"x\"\nfingers=1\nhold_ms=200\nmode=\"absolute\"\ncommand=\"x\"\n";
+        let mut a = engine(axis_cfg);
+        let _ = a.on_frame(0, &fr(&[(0, 1, 0.1, 0.9)]));
+        assert!(a.wants_pointer_lock(), "pending control");
+        let _ = a.advance(200);
+        assert!(a.wants_pointer_lock(), "opened control");
+        let _ = a.on_frame(250, &[]);
+        assert!(!a.wants_pointer_lock());
+
+        // An opened dock also locks.
+        let dock_cfg =
+            "[[docks]]\nname=\"d\"\nzone=\"top\"\nfingers=3\nitems=[{label=\"A\",command=\"x\"}]\n";
+        let mut d = engine(dock_cfg);
+        let _ = d.on_frame(0, &three(0.5, 0.05));
+        assert!(d.wants_pointer_lock());
+        let _ = d.on_frame(50, &[]);
+        assert!(!d.wants_pointer_lock());
     }
 
     #[test]

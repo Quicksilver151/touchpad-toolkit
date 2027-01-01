@@ -7,6 +7,7 @@ use touchpad_toolkit::config::Config;
 use touchpad_toolkit::engine::{AxisUpdate, Output};
 use touchpad_toolkit::hud::{Hud, PadMapData};
 use touchpad_toolkit::media::MediaPopupData;
+use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, MapState};
 use x11rb::rust_connection::RustConnection;
@@ -266,4 +267,42 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
     assert_eq!(map_state(&conn, map_win), MapState::UNMAPPED);
     assert!(!hud.map_mapped());
     drop(hud);
+}
+
+#[test]
+#[ignore = "requires private Xvfb; run tests/hud-xvfb.sh"]
+fn pointer_lock_confines_cursor_while_active_and_releases() {
+    use std::process::Command;
+    use touchpad_toolkit::pointer::PointerLock;
+
+    let (conn, screen_num) = RustConnection::connect(None).expect("connect X11");
+    let root = conn.setup().roots[screen_num].root;
+    let pointer = |conn: &RustConnection| {
+        let r = conn.query_pointer(root).unwrap().reply().unwrap();
+        (r.root_x, r.root_y)
+    };
+    let move_to = |x: &str, y: &str| {
+        let status = Command::new("xdotool")
+            .args(["mousemove", "--sync", x, y])
+            .status()
+            .expect("run xdotool mousemove");
+        assert!(status.success());
+    };
+    move_to("500", "500");
+    assert_eq!(pointer(&conn), (500, 500));
+
+    let mut lock = PointerLock::new().expect("create pointer lock");
+    lock.set_locked(true, false);
+    assert!(lock.is_locked(), "private Xvfb should allow XGrabPointer");
+
+    // Motion attempts (including synthetic XTest motion) stay confined.
+    move_to("900", "700");
+    assert_eq!(pointer(&conn), (500, 500));
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(pointer(&conn), (500, 500));
+
+    lock.set_locked(false, false);
+    assert!(!lock.is_locked());
+    move_to("900", "700");
+    assert_eq!(pointer(&conn), (900, 700));
 }

@@ -15,6 +15,7 @@ use crate::hud::{Hud, PadMapData};
 use crate::input;
 use crate::input::OpenTouchpad;
 use crate::media::{MediaController, MediaService};
+use crate::pointer::PointerLock;
 use crate::tray::{Tray, TrayAction};
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -386,6 +387,46 @@ fn reconfigure_media(
     *media = start_media(config, dry_run, verbose);
 }
 
+fn init_pointer_lock(
+    pointer_lock: &mut Option<PointerLock>,
+    config: &Config,
+    headless: bool,
+    verbose: bool,
+) {
+    if headless || !config.engine.lock_pointer {
+        if let Some(mut old) = pointer_lock.take() {
+            old.set_locked(false, verbose);
+        }
+        return;
+    }
+    if pointer_lock.is_none() {
+        match PointerLock::new() {
+            Ok(lock) => {
+                if verbose {
+                    eprintln!("touchpad-toolkit: pointer lock ready");
+                }
+                *pointer_lock = Some(lock);
+            }
+            Err(e) => eprintln!("touchpad-toolkit: pointer lock unavailable: {e}"),
+        }
+    }
+}
+
+fn sync_pointer_lock(
+    pointer_lock: &mut Option<PointerLock>,
+    runtimes: &[DeviceRuntime],
+    config: &Config,
+    paused: bool,
+    verbose: bool,
+) {
+    let want = !paused
+        && config.engine.lock_pointer
+        && runtimes.iter().any(|rt| rt.engine.wants_pointer_lock());
+    if let Some(lock) = pointer_lock.as_mut() {
+        lock.set_locked(want, verbose);
+    }
+}
+
 fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config, paused: bool) -> Option<PadMapData> {
     let rt = runtimes.first()?;
     Some(PadMapData {
@@ -548,6 +589,8 @@ pub fn run_daemon(
     let mut executor = Executor::new(config_dir, dry_run, verbose);
     let mut media = start_media(&config, dry_run, verbose);
     let mut runtimes = build_runtimes(input::select_and_open(&config.device)?, &config);
+    let mut pointer_lock: Option<PointerLock> = None;
+    init_pointer_lock(&mut pointer_lock, &config, headless, verbose);
     let mut paused = false;
     let mut hud: Option<Hud> = if headless {
         None
@@ -600,6 +643,7 @@ pub fn run_daemon(
                 );
             }
         }
+        sync_pointer_lock(&mut pointer_lock, &runtimes, &config, paused, verbose);
         sync_hud(
             &mut hud,
             &runtimes,
@@ -761,6 +805,7 @@ pub fn run_daemon(
                     return Err(format!("touchpad {} disconnected", rt.open.path.display()));
                 }
             }
+            sync_pointer_lock(&mut pointer_lock, &runtimes, &config, paused, verbose);
             if let Some(idx) = tray_idx
                 && pfds[idx].revents & libc::POLLIN != 0
             {
@@ -793,6 +838,13 @@ pub fn run_daemon(
                                 if let Some(m) = media.as_mut() {
                                     m.controller.cancel_scrub();
                                 }
+                                sync_pointer_lock(
+                                    &mut pointer_lock,
+                                    &runtimes,
+                                    &config,
+                                    paused,
+                                    verbose,
+                                );
                                 if let Some(h) = hud.as_mut() {
                                     h.clear_popup();
                                 }
@@ -842,6 +894,14 @@ pub fn run_daemon(
                         ) {
                             Ok(()) => {
                                 reconfigure_media(&mut media, &config, dry_run, verbose);
+                                init_pointer_lock(&mut pointer_lock, &config, headless, verbose);
+                                sync_pointer_lock(
+                                    &mut pointer_lock,
+                                    &runtimes,
+                                    &config,
+                                    paused,
+                                    verbose,
+                                );
                                 eprintln!("touchpad-toolkit: config reloaded");
                             }
                             Err(e) => eprintln!(
@@ -875,6 +935,14 @@ pub fn run_daemon(
                         ) {
                             Ok(()) => {
                                 reconfigure_media(&mut media, &config, dry_run, verbose);
+                                init_pointer_lock(&mut pointer_lock, &config, headless, verbose);
+                                sync_pointer_lock(
+                                    &mut pointer_lock,
+                                    &runtimes,
+                                    &config,
+                                    paused,
+                                    verbose,
+                                );
                                 eprintln!(
                                     "touchpad-toolkit: configuration applied from settings window"
                                 );
@@ -892,6 +960,7 @@ pub fn run_daemon(
                 eprintln!("touchpad-toolkit: settings window closed");
             }
         }
+        sync_pointer_lock(&mut pointer_lock, &runtimes, &config, paused, verbose);
         sync_hud(
             &mut hud,
             &runtimes,
