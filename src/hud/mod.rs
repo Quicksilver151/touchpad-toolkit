@@ -206,7 +206,8 @@ pub fn axis_metrics(monitor_w: f32, hud: &HudConfig) -> (f32, f32) {
     let margin = hud.margin_top as f32;
     let pref = 3.0 * hud.item_width + 2.0 * hud.item_gap;
     let w = (pref as f32).min((monitor_w - 2.0 * margin).max(48.0));
-    (w, hud.item_height as f32)
+    let needed = 2.0 * hud.padding as f32 + hud.font_size as f32 + 3.0 + 6.0;
+    (w, (hud.item_height as f32).max(needed))
 }
 
 pub fn media_metrics(monitor_w: f32, hud: &HudConfig) -> (f32, f32) {
@@ -391,8 +392,8 @@ fn paint_axis(
     label: &str,
     value: f64,
     value_pct: f64,
-    bar_w: f32,
-    bar_h: f32,
+    w: f32,
+    h: f32,
 ) {
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("popup")));
     let bg = parse_hex_color(&theme.background);
@@ -400,13 +401,40 @@ fn paint_axis(
     let border = parse_hex_color(&theme.border);
     let text = parse_hex_color(&theme.text);
     let accent = parse_hex_color(&theme.accent);
-    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
-    let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
     painter.rect_filled(rect, 0.0, bg);
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
-    let track = rect.shrink2(Vec2::new(padding, padding));
-    let tr = (r - padding).max(2.0);
+    let gap = 3.0_f32;
+    let row_h = theme.font_size as f32;
+    let track_h = (h - 2.0 * padding - row_h - gap).clamp(2.0, 12.0);
+    let row = Rect::from_min_max(
+        Pos2::new(padding, padding),
+        Pos2::new(w - padding, padding + row_h),
+    );
+    // Text stays on the dark popup background above the track, never on the accent fill.
+    let p = painter.with_clip_rect(row);
+    p.text(
+        Pos2::new(row.min.x, row.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(theme.font_size as f32),
+        text,
+    );
+    p.text(
+        Pos2::new(row.max.x, row.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{}%", value_pct.round() as i32),
+        FontId::proportional(theme.font_size as f32),
+        text,
+    );
+    let track = Rect::from_min_max(
+        Pos2::new(padding, h - padding - track_h),
+        Pos2::new(w - padding, h - padding),
+    );
+    let tr = (theme.corner_radius as f32 - padding)
+        .max(2.0)
+        .min(track_h / 2.0);
     painter.rect_filled(track, tr, surface);
     painter.rect_stroke(track, tr, Stroke::new(1.0_f32, border));
     let frac = (value as f32).clamp(0.0, 1.0);
@@ -415,21 +443,6 @@ fn paint_axis(
     if fill.width() > 0.0 {
         painter.rect_filled(fill, tr, accent);
     }
-    let p = painter.with_clip_rect(track.shrink2(Vec2::new(8.0, 0.0)));
-    p.text(
-        Pos2::new(track.min.x + 8.0, track.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(theme.font_size as f32),
-        text,
-    );
-    p.text(
-        Pos2::new(track.max.x - 8.0, track.center().y),
-        Align2::RIGHT_CENTER,
-        format!("{}%", value_pct.round() as i32),
-        FontId::proportional(theme.font_size as f32),
-        text,
-    );
 }
 
 fn paint_media(

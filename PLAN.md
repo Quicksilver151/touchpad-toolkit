@@ -1333,8 +1333,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   left fraction `value` (clamped 0..1; relative axes use the current effective position,
   absolute axes the last emitted bucket value). The label (`axis.label`, default the axis
   name) is left-aligned and the integer percentage (`round(value_pct)%`) right-aligned in
-  `text` with `font_size`, drawn above the track. Single line, clipped to fit; no icons or
-  animation required. This is the "small popup to show the adjustment" for brightness,
+  `text` with `font_size`, drawn in a row on the `background` above the track (not over the
+  accent fill, preserving contrast). Single line, clipped to fit; no icons or animation
+  required. This is the "small popup to show the adjustment" for brightness,
   volume, media seek, etc.; it repaints only when the displayed value changes, opens, or
   closes, and fades are not required.
 - Brightness/volume example feedback: dragging on the left edge updates a "Brightness"
