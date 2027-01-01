@@ -201,7 +201,6 @@ fn dispatch_outputs(outputs: Vec<Output>, config: &Config, executor: &mut Execut
                 Output::AxisClosed { axis } => {
                     eprintln!("touchpad-toolkit: axis {} closed", config.axes[*axis].name)
                 }
-                Output::AxisValue { .. } => {}
             }
         }
         for cmd in commands_for_output(out, config) {

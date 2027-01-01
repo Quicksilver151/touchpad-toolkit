@@ -91,11 +91,6 @@ pub enum Output {
         value_pct: f64,
         overlay: bool,
     },
-    AxisValue {
-        axis: usize,
-        value: f64,
-        value_pct: f64,
-    },
     AxisChanged {
         axis: usize,
         update: AxisUpdate,
@@ -149,7 +144,6 @@ struct OwnedAxis {
     last_value: f64,
     accumulator: f64,
     last_bucket: Option<i64>,
-    display_value: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +162,7 @@ pub struct Engine {
     pad_h: f64,
     state: State,
     seq_progress: Vec<(usize, u64)>,
+    axis_values: Vec<f64>,
 }
 
 fn centroid(contacts: &[Contact]) -> Option<Point> {
@@ -200,12 +195,14 @@ fn sorted_by_id(mut contacts: Vec<Contact>) -> Vec<Contact> {
 impl Engine {
     pub fn new(config: Config, pad_width_mm: f64, pad_height_mm: f64) -> Self {
         let seq_progress = vec![(0usize, 0u64); config.sequences.len()];
+        let axis_values = vec![0.5; config.axes.len()];
         Self {
             config,
             pad_w: pad_width_mm,
             pad_h: pad_height_mm,
             state: State::Idle,
             seq_progress,
+            axis_values,
         }
     }
 
@@ -802,13 +799,18 @@ impl Engine {
                         last_value: value,
                         accumulator: 0.0,
                         last_bucket: Some(bucket),
-                        display_value: q_value,
                     });
                 } else {
+                    let stored = self
+                        .axis_values
+                        .get(i)
+                        .copied()
+                        .unwrap_or(0.5)
+                        .clamp(0.0, 1.0);
                     outs.push(Output::AxisOpened {
                         axis: i,
-                        value,
-                        value_pct: value * 100.0,
+                        value: stored,
+                        value_pct: stored * 100.0,
                         overlay: axis.overlay,
                     });
                     self.state = State::AxisOwned(OwnedAxis {
@@ -816,7 +818,6 @@ impl Engine {
                         last_value: value,
                         accumulator: 0.0,
                         last_bucket: None,
-                        display_value: value,
                     });
                 }
                 outs
@@ -924,7 +925,6 @@ impl Engine {
                     };
                     outs.push(Output::AxisChanged { axis: i, update });
                     owned.last_bucket = Some(bucket);
-                    owned.display_value = q_value;
                 }
                 owned.last_value = value;
             }
@@ -934,29 +934,26 @@ impl Engine {
                 owned.accumulator += delta;
                 let step = axis.step_pct / 100.0;
                 let k = ((owned.accumulator.abs() / step) + 1e-9).floor() as u64;
-                if (value - owned.display_value).abs() > 1e-12 {
-                    owned.display_value = value;
-                    outs.push(Output::AxisValue {
-                        axis: i,
-                        value,
-                        value_pct: value * 100.0,
-                    });
-                }
                 if k > 0 {
                     let sign = if owned.accumulator > 0.0 { 1i64 } else { -1i64 };
                     owned.accumulator -= sign as f64 * k as f64 * step;
                     if owned.accumulator.abs() < 1e-12 {
                         owned.accumulator = 0.0;
                     }
-                    let delta_steps = sign * k as i64;
-                    let update = AxisUpdate {
-                        value,
-                        value_pct: value * 100.0,
-                        steps: k as u32,
-                        delta_steps,
-                        delta_pct: delta_steps as f64 * axis.step_pct,
-                    };
-                    outs.push(Output::AxisChanged { axis: i, update });
+                    let old = self.axis_values.get(i).copied().unwrap_or(0.5);
+                    let stored = (old + sign as f64 * k as f64 * step).clamp(0.0, 1.0);
+                    if (stored - old).abs() > 1e-12 {
+                        self.axis_values[i] = stored;
+                        let delta_steps = sign * k as i64;
+                        let update = AxisUpdate {
+                            value: stored,
+                            value_pct: stored * 100.0,
+                            steps: k as u32,
+                            delta_steps,
+                            delta_pct: delta_steps as f64 * axis.step_pct,
+                        };
+                        outs.push(Output::AxisChanged { axis: i, update });
+                    }
                 }
             }
         }
@@ -1577,8 +1574,8 @@ command=\"scroll {steps} {delta_steps} {delta_pct}\"
             out,
             vec![Output::AxisOpened {
                 axis: 0,
-                value: 0.1,
-                value_pct: 10.0,
+                value: 0.5,
+                value_pct: 50.0,
                 overlay: false
             }]
         );
@@ -1599,6 +1596,7 @@ command=\"scroll {steps} {delta_steps} {delta_pct}\"
             (ups[0].steps, ups[0].delta_steps, ups[0].delta_pct),
             (2, 2, 10.0)
         );
+        assert!((ups[0].value_pct - 60.0).abs() < 1e-9);
         // -9% => accumulator -7% => 1 negative step, residual -2%.
         let out = r.on_frame(200, &fr(&[(0, 1, 0.13, 0.9)]));
         let ups: Vec<AxisUpdate> = out
@@ -1616,8 +1614,40 @@ command=\"scroll {steps} {delta_steps} {delta_pct}\"
             (ups[0].steps, ups[0].delta_steps, ups[0].delta_pct),
             (1, -1, -5.0)
         );
+        assert!((ups[0].value_pct - 55.0).abs() < 1e-9);
         // Residual dropped on close; no update on the lift frame.
         assert_eq!(r.on_frame(300, &[]), vec![Output::AxisClosed { axis: 0 }]);
+        // Stored value persists into the next gesture.
+        let out = r.on_frame(400, &fr(&[(0, 1, 0.90, 0.9)]));
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            Output::AxisOpened {
+                axis,
+                value,
+                value_pct,
+                overlay,
+            } => {
+                assert_eq!(*axis, 0);
+                assert!((value - 0.55).abs() < 1e-9);
+                assert!((value_pct - 55.0).abs() < 1e-9);
+                assert!(!overlay);
+            }
+            other => panic!("unexpected output {other:?}"),
+        }
+        let out = r.on_frame(500, &fr(&[(0, 1, 0.98, 0.9)]));
+        let ups: Vec<AxisUpdate> = out
+            .iter()
+            .filter_map(|o| {
+                if let Output::AxisChanged { update, .. } = o {
+                    Some(*update)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].delta_steps, 1);
+        assert!((ups[0].value_pct - 60.0).abs() < 1e-9);
     }
 
     #[test]

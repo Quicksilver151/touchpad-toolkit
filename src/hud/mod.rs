@@ -126,23 +126,6 @@ impl HudModel {
                         changed = true;
                     }
                 }
-                Output::AxisValue {
-                    axis,
-                    value,
-                    value_pct,
-                } => {
-                    if let Some(Popup::Axis {
-                        label,
-                        value: v,
-                        value_pct: p,
-                    }) = &mut self.popup
-                        && config.axes.get(*axis).is_some_and(|a| a.label == *label)
-                    {
-                        *v = *value;
-                        *p = *value_pct;
-                        changed = true;
-                    }
-                }
                 Output::AxisClosed { axis } => {
                     if let Some(Popup::Axis { label, .. }) = &self.popup
                         && config.axes.get(*axis).is_some_and(|a| a.label == *label)

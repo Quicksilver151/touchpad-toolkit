@@ -86,7 +86,6 @@ fn dispatch_outputs(config: &Config, executor: &mut Executor, outputs: Vec<Outpu
                     "replay: sequence {} fired",
                     config.sequences[*sequence].name
                 ),
-                Output::AxisValue { .. } => {}
             }
         }
         for cmd in commands_for_output(out, config) {
