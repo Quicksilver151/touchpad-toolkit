@@ -55,7 +55,10 @@ repository. Read it together with `PLAN.md` and `ROADMAP.md` before touching any
   read-only alongside libinput and must never call `EVIOCGRAB` or otherwise take the
   touchpad from the desktop. Exclusive capture belongs only to explicitly configured
   consuming modes in Phase 6+, with guaranteed ungrab on every exit/error path and a
-  dedicated capture-safety spec approved before implementation.
+  dedicated capture-safety spec approved before implementation. Exception (owner-approved
+  2027-01-02): optional `engine.lock_pointer` confines the X11 pointer with `XGrabPointer`
+  to a 1x1 window while a configured axis/dock/potential non-tap gesture is active; it
+  does not grab the touchpad and must always ungrab on lift/cancel/pause/reload/quit.
 - **Touchpad-driven overlays.** MVP HUDs (quick-actions dock, optional axis slider
   popup, pad map) are driven by touchpad position, click-through (empty XShape input
   region), and never take focus. Mouse-clickable overlay items are post-MVP scope.

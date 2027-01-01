@@ -101,6 +101,11 @@ scrolling, and native desktop gestures continue to come from the existing deskto
 - **Axis leave behaviour** (`on_leave = "continue" | "cancel" | "undo"`): when the
   centroid leaves the trigger zone while an axis is active, it can continue, cancel
   without commit, or (media axes) restore the start position (§6.5).
+- **Optional pointer lock** (`engine.lock_pointer`, owner request 2027-01-02): while a
+  configured axis, quick-actions dock, or potential non-tap gesture is active, the daemon
+  confines the X11 pointer with `XGrabPointer` to a 1×1 window at its current position so
+  touchpad motion cannot move the cursor; released immediately on lift/cancel (§4.3).
+  Uses no `EVIOCGRAB`; default schema false (tracked template enables it).
 - An XEmbed systray icon on a polled X11 connection with menu actions: Pause/Resume
   gestures, Reload config, Show/Hide pad map, Quit (§7.5). No tray is required to run
   (`--headless` runs without X11).
@@ -226,7 +231,7 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 | Tray | Native XEmbed icon + override-redirect popup menu on a polled `x11rb` connection (no D-Bus/StatusNotifier, no extra polling thread/GTK); Spleen 8×16 ASCII menu glyphs adapted from fountain-of-colors with notice |
 | Low-level OS | `rustix` 1 (event/fs/pipe/process/stdio/thread) + `libc` 0.2 for poll, locks, signals/process details; no async runtime on the main path |
 | Media seek (owner-approved 2027-01-01) | Native MPRIS2 over the session D-Bus using `zbus` 6 (no Tokio, pure Rust) with `futures-util`/`async-channel` support crates; one dedicated media worker thread with `eventfd` wakeup into the main poll loop; no `libdbus`, no `playerctl` subprocess |
-| Process model | One binary; main thread owns the `poll(2)` event loop; optional single media worker thread only while a `media_seek` axis is configured; actions are fire-and-forget child processes reaped via SIGCHLD |
+| Process model | One binary; main thread owns the `poll(2)` event loop; optional single media worker thread only while a `media_seek` axis is configured; optional X11 pointer-lock connection when `engine.lock_pointer` is enabled; actions are fire-and-forget child processes reaped via SIGCHLD |
 | Release profile | `opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"` |
 | Runtime deps | Single binary; system `libEGL` + EGL vendor driver (GPU), `libX11` (settings text input/XIM), `/bin/sh`, optional session D-Bus with MPRIS2-capable players (media axes only; mpv needs `mpv-mpris`); optional user tools (`xdotool`, `wmctrl`, scripts). No network, no daemon helper, no Python/Lua runtime |
 | Wayland (later) | Phase 8 only, behind input/output/tray backend boundaries; requires owner approval of added crates before that phase opens |
@@ -336,6 +341,19 @@ unchanged.
   equal to the nearest pending control-hold or media seek-coalescing deadline (or none).
   Input frames and X11/D-Bus events wake the loop immediately. Nothing is polled at a
   fixed rate while idle.
+- **Optional pointer lock (`engine.lock_pointer`).** When enabled, the session opens a
+  dedicated `x11rb` connection lazily in non-headless runs. While any device engine reports
+  a lock-worthy state (an owned axis/dock, a pending control, or a tracking candidate
+  whose active-count/start-zone/gate constraints could match a configured non-tap binding
+  or sequence step), the session creates a 1×1 override-redirect InputOnly window at the
+  current pointer root position, maps it, and calls `XGrabPointer` with
+  `owner_events=false`, `event_mask=NoEvent`, async modes, and that window as
+  `confine_to`; the pointer therefore cannot move. It is ungrabbed and the window destroyed
+  as soon as no engine wants the lock (lift, leave/cancel, pause, reload, quit) or on
+  connection close/process exit. A failed grab (e.g. another client already grabbed) or
+  unavailable X11 is non-fatal and retried at most once per lock episode; taps alone and
+  unconfigured touches do not lock. Headless mode has no pointer lock. This is an X11
+  pointer confine, never `EVIOCGRAB`/touchpad capture.
 - Device reads are nonblocking. A readable evdev fd is drained via the synchronized
   `evdev::Device` API (which compensates for dropped events); each complete frame is
   converted to calibrated normalized contacts and passed to that device's engine with a
@@ -577,6 +595,7 @@ hold_ms = 500
 hold_slop_mm = 8.0
 gate_slop_mm = 10.0
 timeout_ms = 1500
+lock_pointer = true
 
 [zones]
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }
@@ -622,7 +641,7 @@ corners (`y 12..88%`) with `Brightness` (`brightnessctl set {value_pct}%`) and `
 (`wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`) side-edge axes are included by
 default; an active bottom-edge (`y 88..100%`) one-finger `Seek` media axis with
 `action = "media_seek"`, absolute mode, `on_leave = "undo"`, and popup is included by
-default, plus `[media] player = "auto"`; three-finger swipes send
+default, plus `[media] player = "auto"` and `engine.lock_pointer = true`; three-finger swipes send
 `super+Left/Right/Up/Down`; a four-finger tap sends `super+Escape`; three fingers landing
 in the top 12% of the pad open the quick-actions dock (which takes precedence over
 bindings starting there). The tracked template contains commented examples for
@@ -654,6 +673,7 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | `engine.hold_ms` | `50..=5000` |
 | `engine.hold_slop_mm` | `0.5..=50.0` |
 | `engine.gate_slop_mm` | `0.5..=50.0` |
+| `engine.lock_pointer` | boolean (default false; tracked template sets true); freezes the X11 pointer while an configured axis/dock/potential non-tap gesture is active |
 | `engine.timeout_ms` | `0..=60000` (0 disables the non-hold timeout) |
 | collection bounds | at most 64 zones, 256 bindings, 32 sequences, 16 axes, 16 docks; each dock has `1..=12` items; each sequence has `2..=6` steps |
 | zone names | `[A-Za-z0-9_-]+`; each zone is a table with exactly `rect = [x, y, w, h]` in percent; all finite, `0 ≤ x,y ≤ 100`, `w > 0`, `h > 0`, `x + w ≤ 100`, `y + h ≤ 100` |
@@ -1396,7 +1416,8 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   Configure… is shown in the tray menu once the Phase 5 settings window is available
   (implemented; see §7.6).
 - Pause semantics: entering pause cancels any pending/open control (dock or axis) without
-  commit/update dispatch, drops queued media sends without undo, closes the popup, and stops binding, sequence, control, and top-centre HUD
+  commit/update dispatch, drops queued media sends without undo, closes the popup, releases
+  any pointer lock, and stops binding, sequence, control, and top-centre HUD
   activity; raw contacts keep flowing to the pad map if visible; engines/sequence progress
   are reset and resume (§6.5.4) requires an all-contacts-up frame before recognition
   restarts. Pause state affects only the daemon (tray and pad map still operate).
@@ -1659,6 +1680,11 @@ implementation and needs owner go-ahead.
   (exit 2), missing/invalid config (exit 1), default config creation, lock contention, no
   execution in dry-run. Child spawn/reap tests prove no zombies and no event-loop
   blocking.
+- **Pointer-lock tests:** engine tests that `wants_pointer_lock` is true for owned
+  axis/dock, pending controls, and matching non-tap gesture candidates (respecting
+  count/zone/gate) and false for idle/tap-only/unmatched touches; private-Xvfb test using
+  `PointerLock` + `xdotool mousemove` proving the cursor stays fixed while grabbed and
+  moves again after release; no live display or touchpad is used.
 - **Media tests:** pure timestamped tests for MPRIS player selection (playing > paused >
   recent, explicit override), track identity/cancel, position anchoring/track quirks,
   seek coalescing/final-commit/leave-undo and throttle deadlines; engine tests for

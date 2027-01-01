@@ -36,6 +36,9 @@ built around **absolute position detection**.
     `cancel`, or (media seek) `undo` back to the starting playback position
   - Optional small popup while adjusting: label/fill/percentage for command axes, or
     track title + elapsed/total time + timeline for media seek
+  - Optional pointer lock (`[engine] lock_pointer = true`): confines the X11 pointer
+    while an axis, quick-actions dock, or potential non-tap gesture is active so the
+    cursor cannot move; released immediately when the gesture ends/cancels
 - **Graphical configuration editor (MVP)**
   - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
     lavender accent, sidebar navigation, card sections, and a sticky status/action footer,
@@ -225,6 +228,7 @@ hold_ms = 500
 hold_slop_mm = 8.0
 gate_slop_mm = 10.0      # max drift of held anchor fingers for simultaneous combos
 timeout_ms = 1500        # 0 = no timeout for non-hold gestures
+lock_pointer = true      # confine the X11 pointer while an axis/dock/potential gesture is active
 
 [zones]
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }      # percentages of the calibrated pad
@@ -456,6 +460,13 @@ overlay = true          # optional media popup with title + time + timeline
   - `overlay = true` shows the small top-centre popup while active: slider (label, fill,
     percent) for command axes, or title + elapsed/total time + timeline for media seek.
     `overlay = false` shows nothing. The popup slot is shared with the quick-actions dock.
+  - `[engine] lock_pointer = true` uses `XGrabPointer` to confine the X11 pointer to a
+    1×1 window at its current position while an axis/dock is owned or pending, or while a
+    tracking touch could become a configured non-tap gesture (respecting finger count,
+    start zone, and gate anchors). It ungrabs on lift, cancel/leave, pause, reload, and
+    quit. It never grabs the touchpad (`EVIOCGRAB`) and is a no-op in `--headless` mode;
+    a grab conflict with another client is logged and non-fatal (cursor then behaves
+    normally for that gesture).
   - `hold_ms > 0` requires the fingers to rest in the zone, within `tap_slop_mm`, for
     that long before the control opens.
   - Pause, reload, and quit close controls without committing or sending further
@@ -497,6 +508,10 @@ untouched.
   bottom 12% of the pad, so adjust `fingers`/the zone if that conflicts with your use.
 - Axis popups and the quick-actions dock share one top-centre slot; only the most
   recently opened active one is shown.
+- Pointer lock requires X11; it is unavailable in `--headless` mode and cannot freeze the
+  cursor if another client already holds an X11 pointer grab. Taps alone and touches that
+  cannot match a configured axis/dock/non-tap gesture are not locked, so ordinary pointer
+  movement still works.
 - Overlay transparency needs a compositor; labels use the default egui font coverage.
 - Device loss is fatal: the daemon cleans up and exits, and must be restarted.
 - Configs are trusted local files; commands run with your user's privileges.

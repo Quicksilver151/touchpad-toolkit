@@ -447,6 +447,20 @@ tasks unticked until the owner opens the phase.
       YouTube, VLC, and mpv+`mpv-mpris` seek QA, active-media soak, and PSS/RSS/FD
       measurements on the desktop session are **not run — requires owner live-session
       permission and real media apps**. Keep unticked until those are done.
+- [ ] **R5.8** Optional X11 pointer lock (owner request 2027-01-02; PLAN §1, §4.3,
+      §5, §10.1): add `[engine] lock_pointer` (schema default false, default template
+      true), `Engine::wants_pointer_lock` for axes/docks/pending controls/matching
+      non-tap gesture candidates, `PointerLock` XGrabPointer confine window, session
+      sync/unlock on pause/reload/apply/quit, engine + private-Xvfb tests, docs/AGENTS
+      exception. No EVIOCGRAB.
+      **Implemented; private verification passing (unticked):** engine tests cover
+      locked idle/axis pending/open, dock open, 3-finger swipe count changes,
+      zone-constrained start matching, gate-anchor matching, tap-only no-lock, and
+      release on lift/leave; `PointerLock` confines the cursor under private Xvfb
+      (`xdotool mousemove` stays at the grabbed position, moves after release); config
+      default/template/roundtrip tests; daemon/config-ui smoke pass with template
+      `lock_pointer=true`. Real touchpad/pointer QA on the desktop is **not run — requires
+      owner live-session permission**; keep unticked until then.
 - [ ] **R5.5** GUI QA/docs/budgets: private-Xvfb full flows, binary/memory/CPU impact
       measured, PLAN/README/ROADMAP/AGENTS synced, real-desktop QA (owner permission).
       *Verify:* evidence recorded; budgets met or owner-adjusted.
@@ -573,3 +587,4 @@ update and owner go-ahead.
 | 2027-01-01 | Owner decision: stop self-rounding HUD outer window corners. Dock, axis/media popups, and pad-map card now paint square opaque full-bleed backgrounds/borders and let the compositor round the outer windows; `corner_radius` remains for inner controls. Updated PLAN §2.4/§7, README, config comment, and added HUD Xvfb regression asserting the outer corner pixel is painted. |
 | 2027-01-01 | Fix HUD axis popup contrast (owner report): brightness/volume/axis slider text no longer draws light text over the lavender accent fill. The label and percentage now sit in a text row on the dark popup background above a separate inner track/fill; axis_metrics grows height if needed for larger fonts/padding. Media popup already kept text above its track. Updated PLAN §7.3; HUD tests pass. |
 | 2027-01-02 | Owner correction: restore the single clean HUD axis bar (label/percentage inside the track, original item_height) and fix contrast by drawing the text per region—dark accent_text over the lavender fill, light text over the unfilled surface—rather than separating text into a row. Updated PLAN §7.3; HUD tests pass. |
+| 2027-01-02 | Added optional `engine.lock_pointer` pointer lock (owner request): engine reports when an axis/dock/pending control or matching non-tap gesture candidate needs the pointer locked; session confines the X11 pointer with `XGrabPointer` to a 1x1 window (no EVIOCGRAB) and releases on lift/cancel/pause/reload/quit. Default schema false, tracked template true; private-Xvfb pointer confinement test and engine tests pass. AGENTS/PLAN/README updated; R5.8 unticked for real-session QA. |
