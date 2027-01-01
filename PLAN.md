@@ -93,8 +93,14 @@ scrolling, and native desktop gestures continue to come from the existing deskto
     (§7.4).
 - **Inline axis controls** (`[[axes]]`): passive, pad-driven continuous controls inside a
   zone, with absolute or relative value updates dispatched to a shell command per
-  quantized step (e.g. bottom-edge horizontal drag → vertical wheel scroll, media seek to
-  an absolute percentage, or relative seeking) (§6.5, §7.3).
+  quantized step (e.g. bottom-edge horizontal drag → vertical wheel scroll). Axis
+  actions can also be native **MPRIS2 media seek** controls (`action = "media_seek"`):
+  the bottom-edge default axis scrubs the active seekable media player using absolute or
+  relative mode, with an optional media popup; one-finger scrub is the default (§6.5,
+  §7.3).
+- **Axis leave behaviour** (`on_leave = "continue" | "cancel" | "undo"`): when the
+  centroid leaves the trigger zone while an axis is active, it can continue, cancel
+  without commit, or (media axes) restore the start position (§6.5).
 - An XEmbed systray icon on a polled X11 connection with menu actions: Pause/Resume
   gestures, Reload config, Show/Hide pad map, Quit (§7.5). No tray is required to run
   (`--headless` runs without X11).
@@ -215,15 +221,18 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 | HUD rendering | Direct `egui` 0.29.1 (`default-features = false`, `features = ["default_fonts"]`) with a thin custom X11/EGL/GLES3 painter adapted from fountain-of-colors; `khronos-egl` 6 + `glow` 0.18; no `eframe`/`egui-winit`/`egui-glow`/`winit`/`glutin`/`wgpu`/GTK |
 | Config UI (MVP, Phase 5) | WM-managed X11 settings window using the same direct `egui` 0.29.1 + thin X11/EGL/GLES3 painter as the HUD (§7.6); no eframe/egui-winit/GTK/extra event loop |
 | Tray | Native XEmbed icon + override-redirect popup menu on a polled `x11rb` connection (no D-Bus/StatusNotifier, no extra polling thread/GTK); Spleen 8×16 ASCII menu glyphs adapted from fountain-of-colors with notice |
-| Low-level OS | `rustix` 1 (event/fs/pipe/process/stdio/thread) + `libc` 0.2 for poll, locks, signals/process details; no async runtime |
-| Process model | One binary; single-threaded `poll(2)` loop; event-driven; no thread pool; actions are fire-and-forget child processes reaped via SIGCHLD |
+| Low-level OS | `rustix` 1 (event/fs/pipe/process/stdio/thread) + `libc` 0.2 for poll, locks, signals/process details; no async runtime on the main path |
+| Media seek (owner-approved 2027-01-01) | Native MPRIS2 over the session D-Bus using `zbus` 6 (no Tokio, pure Rust) with `futures-util`/`async-channel` support crates; one dedicated media worker thread with `eventfd` wakeup into the main poll loop; no `libdbus`, no `playerctl` subprocess |
+| Process model | One binary; main thread owns the `poll(2)` event loop; optional single media worker thread only while a `media_seek` axis is configured; actions are fire-and-forget child processes reaped via SIGCHLD |
 | Release profile | `opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"` |
-| Runtime deps | Single binary; system `libEGL` + EGL vendor driver (GPU), `libX11` (settings text input/XIM), `/bin/sh`; optional user tools (`xdotool`, `wmctrl`, scripts). No network, no daemon helper, no Python/Lua runtime |
+| Runtime deps | Single binary; system `libEGL` + EGL vendor driver (GPU), `libX11` (settings text input/XIM), `/bin/sh`, optional session D-Bus with MPRIS2-capable players (media axes only; mpv needs `mpv-mpris`); optional user tools (`xdotool`, `wmctrl`, scripts). No network, no daemon helper, no Python/Lua runtime |
 | Wayland (later) | Phase 8 only, behind input/output/tray backend boundaries; requires owner approval of added crates before that phase opens |
 
 **Approved crates for the MVP:** `evdev` 0.13, `serde` 1 (`derive`), `toml` 1.2,
 `confy` 2, `x11rb` 0.14, `khronos-egl` 6, `glow` 0.18, `egui` 0.29.1
-(`default-features = false`, `default_fonts`), `rustix` 1, `libc` 0.2. Transitive
+(`default-features = false`, `default_fonts`), `rustix` 1, `libc` 0.2, plus
+**owner-approved 2027-01-01** media-seek crates: `zbus` 6 (default runtime, no Tokio),
+`futures-util` 0.3, and `async-channel` 2. Transitive
 dependencies required by these direct crates are allowed only as locked in `Cargo.lock`
 (`nix`, `bitflags`, `nix` features, `epaint`/`emath`/`ecolor`/`ab_glyph`/font crates for
 egui, etc.). **Not approved:** `clap`, `eframe`, `egui-winit`, `egui-glow`, `winit`,
@@ -244,7 +253,7 @@ fountain-of-colors), `.envrc`, and `.gitignore` define the dev environment. `nix
   tests; real GPU for performance).
 - X11 headers/libs: `libx11`, `libxext`, `libxrandr`, `libxfixes`, `libxcb`, `xorgproto`.
 - QA/debug tools: `xvfb`, `xwininfo`, `xprop`, `xrandr`, `xdpyinfo`, `xdotool`, `wmctrl`,
-  `xwd`, `evtest`.
+  `xwd`, `evtest`, `dbus` (private `dbus-run-session` for mock-MPRIS tests).
 - Environment: `LD_LIBRARY_PATH` includes the shell's EGL/GLES/X11 libraries;
   `RUST_BACKTRACE=1`. `/dev/input/*`, `/dev/uinput`, and `/dev/dri/*` are host-provided;
   the shell does not bundle Mesa, ffmpeg, PipeWire, or desktop toolkits.
@@ -270,7 +279,7 @@ Pure engine (per device; no I/O, deterministic timestamps)
   │  candidate state machine + gate interpretations → gestures (swipe/pinch/hold/tap)
   │  + metrics (active contacts exclude gate anchors) → sequence matcher + binding priority
   │  inline controls: quick-actions dock (selection/commit) and axes (absolute/relative
-  │  value steps) triggered/pending/owned inside zones
+  │  value steps, optional media-seek action) triggered/pending/owned inside zones
   ▼
 Outputs                                  ┌──────────────────────────────────────────┐
   ├─ BindingFired / SequenceFired /     │ action executor: /bin/sh -c, placeholders│
@@ -300,6 +309,7 @@ around them.
 | `src/input.rs` | evdev discovery/classification, device selection, calibration/geometry, protocol-B slot tracker, nonblocking device I/O |
 | `src/actions.rs` | Placeholder rendering/quoting, `/bin/sh -c` spawn, child tracking/reaping, dry-run logging |
 | `src/trace.rs` | Trace format parser and `replay` runner |
+| `src/media.rs` | Pure media player/selection/seek controller plus zbus MPRIS2 worker thread, event queue/eventfd bridge, and mock-friendly data model |
 | `src/hud/mod.rs`, `src/hud/dock.rs`, `src/hud/axis.rs`, `src/hud/pad_map.rs` | HUD state/layout (pure) and X11/EGL/egui painter + overlay window lifecycle |
 | `src/hud/painter.rs` (name may be split) | Thin egui tessellation/font-atlas GLES3 painter adapted from fountain-of-colors |
 | `src/tray.rs`, `src/tray_font.rs` | XEmbed tray icon/menu on polled X11 connection; Spleen 8×16 glyphs with BSD-2-Clause notice if adapted |
@@ -319,9 +329,10 @@ unchanged.
   background helper, no network, no runtime state files beyond the single-instance lock.
 - Preferred loop: one thread blocks in `poll(2)` (`rustix`) over: open evdev device fds,
   tray X11 connection fd, HUD X11 connection fd, the signal self-pipe (SIGINT, SIGTERM,
-  SIGCHLD), and a timeout equal to the nearest pending control-hold deadline (dock or
-  axis, or none). Input frames and X11 events wake the loop immediately. Nothing is
-  polled at a fixed rate while idle.
+  SIGCHLD), the media worker eventfd when a media seek axis is configured, and a timeout
+  equal to the nearest pending control-hold or media seek-coalescing deadline (or none).
+  Input frames and X11/D-Bus events wake the loop immediately. Nothing is polled at a
+  fixed rate while idle.
 - Device reads are nonblocking. A readable evdev fd is drained via the synchronized
   `evdev::Device` API (which compensates for dropped events); each complete frame is
   converted to calibrated normalized contacts and passed to that device's engine with a
@@ -433,7 +444,9 @@ touchpad-toolkit [--config PATH] replay [--dry-run] [--verbose] TRACE
   unless `--force`.
 - `replay [--dry-run] [--verbose] TRACE`: parses a synthetic contact trace (§4.7), loads
   and validates the config, and feeds frames through the pure engine(s) in headless mode
-  (no devices, X11, tray, or HUD). Docks, axes, gates, and sequences are fully simulated:
+  (no devices, X11, tray, HUD, or D-Bus). Command axes, docks, gates, and sequences are
+  fully simulated; media-seek axes are simulated as outputs but never contact a player or
+  send seeks:
   every committed dock item, emitted axis update, completed sequence, or fired binding
   runs its command unless `--dry-run`, in which case the rendered command is printed to
   stdout (one line per dispatch). `--verbose` adds decision/metric lines to stderr.
@@ -604,7 +617,9 @@ items = [
 Defaults are chosen for the owner's Qtile setup: active `left-edge`/`right-edge` zones inset away from the
 corners (`y 12..88%`) with `Brightness` (`brightnessctl set {value_pct}%`) and `Volume`
 (`wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%`) side-edge axes are included by
-default; three-finger swipes send
+default; an active bottom-edge (`y 88..100%`) one-finger `Seek` media axis with
+`action = "media_seek"`, absolute mode, `on_leave = "undo"`, and popup is included by
+default, plus `[media] player = "auto"`; three-finger swipes send
 `super+Left/Right/Up/Down`; a four-finger tap sends `super+Escape`; three fingers landing
 in the top 12% of the pad open the quick-actions dock (which takes precedence over
 bindings starting there). The tracked template contains commented examples for
@@ -652,8 +667,11 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | sequence `window_ms` | required integer `50..=10000` |
 | sequence `steps` | required array of `2..=6` tables; each step has required valid `gesture` and optional `zone`, `end_zone`, `gate_zone`, `gate_fingers` with the same rules as bindings; no command or unknown fields |
 | sequence `command` | required, non-empty after trimming; supports gesture placeholders from the final step |
+| `media.player` | optional string default `"auto"`; otherwise exact well-known MPRIS bus name `org.mpris.MediaPlayer2.<name>` (≤ 255 chars, valid D-Bus name chars) |
 | axis `name` | required, non-empty `≤ 80` chars, unique among axes |
 | axis `zone` | required existing zone |
+| axis `action` | `"command"` (default) or `"media_seek"` |
+| axis `on_leave` | `"continue"` (default), `"cancel"`, or `"undo"`; `"undo"` is valid only for `action = "media_seek"` |
 | axis `axis` | `"x"` or `"y"` (pad-axis used to derive the value inside the zone) |
 | axis `fingers` | integer `1..=5` (contacts required at candidate start to claim/arm the axis) |
 | axis `hold_ms` | integer `0..=5000` (default 0; pending activation rules §6.5) |
@@ -661,8 +679,9 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | axis `step_pct` | finite `0.1..=50.0` (default 2.0; absolute bucket size / relative step size, in percent of zone-axis travel) |
 | axis `invert` | boolean (default false; `value = 1 - value` after mapping) |
 | axis `label` | optional non-empty `≤ 80` chars (default: axis `name`) |
-| axis `overlay` | boolean (default false; show the top-centre slider popup while active) |
-| axis `command` | required, non-empty after trimming; supports axis placeholders only |
+| axis `overlay` | boolean (default false; show the top-centre slider/media popup while active) |
+| axis `seek_step_ms` | optional integer `100..=60000`; valid only for `action = "media_seek"` with `mode = "relative"`; defaults to `5000` when omitted in that combination; forbidden otherwise |
+| axis `command` | required non-empty shell command for `action = "command"` (supports axis placeholders only); forbidden for `action = "media_seek"` |
 | dock `name` | required, non-empty, unique among docks |
 | dock `zone` | required, existing zone |
 | dock `fingers` | integer `1..=5` |
@@ -1089,15 +1108,60 @@ top-centre popup (dock, or axis with `overlay = true`; an axis with `overlay = f
 does not claim the HUD), while a still-owned control on another device keeps running and
 commits/emits on release even if not visible.
 
-#### 6.5.3 Control reset and output summary
+#### 6.5.3 Media-seek axes and leave behavior
+
+An axis with `action = "media_seek"` uses the same claim/priority/hold/zone geometry
+as a command axis, but never dispatches a shell command or renders percentage
+placeholders. Instead the session media coordinator maps its updates to the selected
+MPRIS2 player:
+
+- **Snapshot on open.** The coordinator caches the selected seekable player
+  (`bus name`, owner, `mpris:trackid`, title/url identity, duration, playback anchor)
+  from the media worker without blocking the input loop. On axis open it snapshots that
+  player and the current position; if no seekable player is cached the axis is still
+  claimed (no binding fallthrough) but does nothing and no popup opens. Track identity
+  (`trackid` plus title/url), bus owner, duration, and `CanSeek` are validated while the
+  gesture is active; a change cancels the scrub without sending further seeks. Missing
+  `mpris:length` after a seek on the same track does not cancel; a stale `Position = 0`
+  does not override a newer `Seeked`/our committed target.
+- **Absolute mode** uses the existing `step_pct` normalized buckets; preview target =
+  `bucket_pct / 100 × duration`. **Relative mode** keeps no persistent axis level: it
+  snapshots the opening position as its base, accumulates whole `step_pct` steps of pad
+  travel, and each step shifts the preview target by `±seek_step_ms` (default 5000 ms),
+  clamped to `0..=duration`. Residual sub-step travel is dropped on close. Relative
+  media steps never modify `axis_values` used by command axes.
+- **Preview, throttle, commit.** The popup (when `overlay = true`) shows the preview
+  target immediately on every update. At most one seek is in flight per player;
+  `SetPosition(trackid, target)` is sent, with `Seek(target − current)` fallback only
+  for an explicit D-Bus method error (not on timeout). Live updates are coalesced to at
+  most one seek per 80 ms and always keep the latest target; release sends the final
+  target after any in-flight call finishes. On zero contacts the axis emits
+  `AxisClosed { committed: true }`; pause/reload/quit/reset emit `committed: false`
+  without a final seek (an in-flight seek may complete).
+- **Leave behavior (`on_leave`).** On each frame while an axis is owned, the centroid
+  of all active contacts is tested against the trigger zone. The first frame with a
+  non-empty contact set whose centroid is outside the zone acts according to the
+  setting; pending-hold behavior before open is unchanged:
+  - `continue` (default for command axes): existing behavior, keep tracking.
+  - `cancel`: stop the axis immediately, close its popup, emit
+    `AxisLeft { axis, undo = false }`, and suppress remaining contacts until a
+    zero-contact frame. For command axes this stops further dispatches; already-
+    dispatched commands cannot be undone.
+  - `undo` (valid only for media axes): cancel, then queue a restore seek to the
+    opening snapshot position on the same track/owner, replacing any pending drag
+    target. The popup closes immediately. If the player/track is no longer valid no
+    restore seek is sent. Pause/reload/quit never trigger undo.
+  A leave enters `Suppressed` until all contacts lift and never resumes on re-entry.
+
+#### 6.5.4 Control reset and output summary
 
 Pause, resume, and reload clear candidates, pending claims, control ownership, and axis
 accumulators without committing or emitting commands. Relevant engine outputs are
 `BindingFired`, `SequenceFired`, `DockOpened`, `DockSelectionChanged`, `DockCommitted`,
-`DockClosed { committed }`, `AxisOpened`, `AxisChanged`, `AxisClosed`, plus raw control
-state for the HUD/replay. Command dispatch is driven only by `BindingFired`,
-`SequenceFired`, `DockCommitted`, and `AxisChanged` (which includes the initial update
-for absolute axes).
+`DockClosed { committed }`, `AxisOpened`, `AxisChanged`, `AxisClosed { committed }`,
+`AxisLeft { undo }`, plus raw control state for the HUD/replay. Command dispatch is driven
+only by `BindingFired`, `SequenceFired`, `DockCommitted`, and command-axis
+`AxisChanged` (which includes the initial update for absolute axes).
 
 ### 6.6 Worked examples
 
@@ -1267,8 +1331,14 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   closes, and fades are not required.
 - Brightness/volume example feedback: dragging on the left edge updates a "Brightness"
   bar from ~99–100% at the top to ~0–1% at the bottom (`invert = true`); the right-edge
-  "Volume" bar mirrors the current percentage; a bottom-edge 3-finger "Seek" bar follows
-  the finger across 0–100%.
+  "Volume" bar mirrors the current percentage.
+- **Media seek popup** (for `action = "media_seek"` with `overlay = true`): the same
+  shared top-centre slot shows a two-line media card using theme colours and a timeline
+  fill: top line shows the track title (falling back to the axis label) left-aligned and
+  `preview / total` right-aligned in `m:ss` (or `h:mm:ss` for durations ≥ 1 h); below is
+  the track with fill `preview / duration`. The preview follows the scrub target
+  immediately even while D-Bus seeks are throttled. It hides on release/cancel/leave.
+  The existing single-line percentage popup is unchanged for command axes.
 
 ### 7.4 Pad map debug overlay
 
@@ -1316,9 +1386,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   Configure… is shown in the tray menu once the Phase 5 settings window is available
   (implemented; see §7.6).
 - Pause semantics: entering pause cancels any pending/open control (dock or axis) without
-  commit/update dispatch and stops binding, sequence, control, and top-centre HUD
+  commit/update dispatch, drops queued media sends without undo, closes the popup, and stops binding, sequence, control, and top-centre HUD
   activity; raw contacts keep flowing to the pad map if visible; engines/sequence progress
-  are reset and resume (§6.5.3) requires an all-contacts-up frame before recognition
+  are reset and resume (§6.5.4) requires an all-contacts-up frame before recognition
   restarts. Pause state affects only the daemon (tray and pad map still operate).
 - Tray failure or absence is non-fatal: the daemon runs without an icon; when a tray
   manager appears later it docks (retrying on `MANAGER` announcements/owner changes).
@@ -1415,7 +1485,7 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   - **Sequences** — list of `[[sequences]]` with name, `window_ms`, command, and ordered
     step editors (each step: gesture + zone/end-zone/gate fields, add/remove/reorder
     within 2–6 steps).
-  - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode
+  - **Axes** — list of `[[axes]]` with name, zone, axis x/y, fingers, hold_ms, mode Media-seek axes expose an Action selector (`command`/`media_seek`), conditional Command vs. Seek step (ms) field, mode, `on_leave`, overlay, and `[media] player` override (`auto` or exact bus name).
     absolute/relative, step_pct, invert, popup label, overlay toggle, command. Each card
     title shows the axis `name`; the HUD popup shows `label`. New axes default
     `label = name`, and editing the name in the GUI keeps `label` in sync while it is
@@ -1577,6 +1647,15 @@ implementation and needs owner go-ahead.
   (exit 2), missing/invalid config (exit 1), default config creation, lock contention, no
   execution in dry-run. Child spawn/reap tests prove no zombies and no event-loop
   blocking.
+- **Media tests:** pure timestamped tests for MPRIS player selection (playing > paused >
+  recent, explicit override), track identity/cancel, position anchoring/track quirks,
+  seek coalescing/final-commit/leave-undo and throttle deadlines; engine tests for
+  media absolute/relative outputs and `AxisClosed`/`AxisLeft`; mock MPRIS service on a
+  private `dbus-run-session` verifying SetPosition/Seek fallback, selection, signal
+  updates, and cleanup without touching the owner's session bus or real players; HUD
+  media popup layout/paint tests in headless egui and private Xvfb; settings tests for
+  media fields. Real browser/VLC/mpv QA requires owner permission and is recorded as
+  not-run until then.
 - **HUD/headless egui tests:** headless `egui::Context` runs validate dock/axis-popup/
   pad-map layout and normalized placement math, selection highlight, slider fill/label/
   percentage, label clipping, overflow fit, theme changes, pad-map drag clamping/
@@ -1709,8 +1788,12 @@ sequence; no arbitrary concurrent gesture groups or multi-zone placement chords)
 Sequence steps are matched at gesture completion; intermediate steps may still fire their
 own standalone bindings, and there is no HUD indicator for pending sequences. Axis
 controls are quantized and dispatch at most one command per frame per axis (multiple
-relative steps coalesced into `{steps}`); there are no built-in scroll/media/volume/
-brightness backends — commands/scripts you configure perform those effects.
+relative steps coalesced into `{steps}`); brightness/volume/scroll are still user
+commands/scripts, while media seeking is a native MPRIS2 action. MPRIS support depends
+on the app exposing the player (mpv needs the `mpv-mpris` plugin; browsers need Media
+Session/MPRIS support and some sites ignore seek requests); all other media controls
+(play/pause/next, media keys) remain out of scope. Media popup titles use the existing
+UI font (non-Latin coverage limited).
 
 ---
 
