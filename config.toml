@@ -73,7 +73,7 @@ padding = 10.0
 margin_top = 16.0
 pad_map_x = 1.0        # pad-map card position, 0=left/top .. 1=right/bottom (20 px inset)
 pad_map_y = 0.0
-corner_radius = 12.0
+corner_radius = 12.0    # inner control corner radius; compositor rounds HUD window corners
 font_size = 15.0
 background = "#1e1e2e"
 surface = "#313244"

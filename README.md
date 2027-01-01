@@ -122,14 +122,17 @@ templates ready to enable.
 All gesture, combination, and overlay logic is deterministic and pad-driven. Each HUD
 widget is drawn in its own tightly sized window (one click-through top-centre popup and
 one draggable pad-map card), so compositor blur and shadows only cover the visible widget
-instead of a full-screen strip. The toolkit observes the touchpad alongside your existing
-desktop stack; it does not replace libinput, the window manager, or your cursor.
+instead of a full-screen strip. HUD windows paint square full-bleed backgrounds and leave
+outer corner rounding to the compositor (picom `corner-radius`); the toolkit does not
+paint its own rounded outer corners. The toolkit observes the touchpad alongside your
+existing desktop stack; it does not replace libinput, the window manager, or your cursor.
 
 ## Requirements
 
-- Linux with X11 and a compositor (picom on the reference desktop) for transparent,
-  rounded HUD overlays. Gestures and the tray work without a compositor, but overlay
-  backgrounds may render opaquely. `run --headless` needs no X11.
+- Linux with X11 and a compositor (picom on the reference desktop) for rounded/translucent
+  HUD overlays. The toolkit paints square full-bleed HUD windows and lets the compositor
+  round them; without a compositor the HUD is still usable with square corners.
+  `run --headless` needs no X11.
 - A protocol-B multitouch touchpad (Linux evdev multitouch with slots and tracking IDs)
   readable by your user — normally via the `input` group or a udev ACL.
 - A GPU with EGL/OpenGL ES 3 for the HUD overlays.

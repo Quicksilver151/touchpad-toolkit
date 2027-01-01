@@ -361,8 +361,9 @@ fn paint_dock(
     let accent_text = parse_hex_color(&theme.accent_text);
     let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
     let r = (theme.corner_radius as f32).min(bar.height() / 2.0);
-    painter.rect_filled(bar, r, bg);
-    painter.rect_stroke(bar, r, Stroke::new(1.0_f32, border));
+    // Outer window corners are left square; the compositor rounds the whole window.
+    painter.rect_filled(bar, 0.0, bg);
+    painter.rect_stroke(bar, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
     let gap = theme.item_gap as f32;
     let (_, item_w) = dock_metrics(bar_w, theme, items.len());
@@ -401,8 +402,8 @@ fn paint_axis(
     let accent = parse_hex_color(&theme.accent);
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
     let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
-    painter.rect_filled(rect, r, bg);
-    painter.rect_stroke(rect, r, Stroke::new(1.0_f32, border));
+    painter.rect_filled(rect, 0.0, bg);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
     let track = rect.shrink2(Vec2::new(padding, padding));
     let tr = (r - padding).max(2.0);
@@ -448,8 +449,8 @@ fn paint_media(
     let accent = parse_hex_color(&theme.accent);
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
     let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
-    painter.rect_filled(rect, r, bg);
-    painter.rect_stroke(rect, r, Stroke::new(1.0_f32, border));
+    painter.rect_filled(rect, 0.0, bg);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
     let font = FontId::proportional(theme.font_size as f32);
     let time = format!(
@@ -506,8 +507,8 @@ fn paint_pad_map(ctx: &Context, theme: &HudConfig, data: &PadMapData, layout: &P
     let accent = parse_hex_color(&theme.accent);
     let accent_text = parse_hex_color(&theme.accent_text);
     let card = Rect::from_min_size(Pos2::ZERO, Vec2::new(layout.card_w, layout.card_h));
-    painter.rect_filled(card, 10.0, bg);
-    painter.rect_stroke(card, 10.0, Stroke::new(1.0_f32, border));
+    painter.rect_filled(card, 0.0, bg);
+    painter.rect_stroke(card, 0.0, Stroke::new(1.0_f32, border));
     let title = if data.paused {
         format!("{} (Paused)", data.device)
     } else {

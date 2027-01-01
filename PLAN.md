@@ -200,9 +200,12 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 - Real touchpad observed on this machine: `ASUP1411:00 093A:200B Touchpad`
   (`/dev/input/event13`, I²C HID, absolute multitouch with slots). Its printed numpad
   overlay is always visible; only the dot beside the calculator icon is an LED.
-- Overlay transparency and rounded corners require a compositor (picom on the reference
-  desktop). Without one the daemon and tray still work, but ARGB HUD corners/backgrounds
-  may render opaquely; this is documented, not treated as a crash.
+- HUD outer window corners are square and painted edge-to-edge; the compositor (picom on
+  the reference desktop) rounds the outer window and supplies transparency/blur/shadows
+  according to its rules. The toolkit does not draw rounded outer window corners itself
+  (picom `corner-radius` must not be combined with a second alpha corner mask). Without
+  a compositor the daemon and tray still work with square HUD corners; this is
+  documented, not treated as a crash.
 - The dev environment has `/dev/uinput` available for opt-in synthetic touchpad tests;
   real hardware access is required for final gesture QA.
 
@@ -1279,9 +1282,12 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   a config while the settings window is open must never delete the settings window's
   shader/program/texture namespace (or vice versa). A private-Xvfb regression exercises
   Save & Apply with the pad map visible and proves the settings window still repaints.
-  Backgrounds fill the dock's rounded rectangles; transparent pixels outside them stay
-  alpha 0. `[hud]` geometry values are logical pixels at 1× (the reference Xvfb tests
-  use 96 dpi; HiDPI scale factors are not guaranteed in the MVP).
+  HUD outer backgrounds fill their tight window rectangles edge-to-edge with square
+  corners (opaque `background`/1 px `border`); the compositor is responsible for
+  rounding the outer window. Inner widgets (dock items, axis tracks/fills, pad regions)
+  still use `corner_radius` styling. No transparent alpha padding is painted around the
+  outer window corners. `[hud]` geometry values are logical pixels at 1× (the reference
+  Xvfb tests use 96 dpi; HiDPI scale factors are not guaranteed in the MVP).
 - On a real GPU, software GL (llvmpipe) is rejected for the HUD unless
   `TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` is set; that opt-in exists only for private
   Xvfb tests. If EGL/GL initialization fails at startup despite an X11 display, the
@@ -1293,16 +1299,17 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 ### 7.2 Quick-actions dock layout
 
-- A horizontal rounded bar centered at the top of the primary monitor with `margin_top`
+- A horizontal bar centered at the top of the primary monitor with `margin_top`
   above it, `padding` around the item row, `item_gap` between items, `item_height` tall
-  items, and equal item widths of `item_width` each. Total preferred width =
+  items, and equal item widths of `item_width` each. The outer bar is a square full-bleed
+  rectangle; the compositor rounds its corners. Total preferred width =
   `2*padding + N*item_width + (N-1)*item_gap`. If that exceeds the monitor width minus
   `2*margin_top` horizontal margin, item width shrinks so the bar fits (items stay equal,
   so each item's on-screen segment still matches its pad-x segment).
 - Bar background `background`, 1 px border `border`, item fill `surface` for unselected
   items and `accent` for the selected item, labels centered with `font_size` in `text`
-  (unselected) or `accent_text` (selected), rounded by `corner_radius` (clamped
-  automatically to half the smaller dimension). Labels are single-line and clipped to
+  (unselected) or `accent_text` (selected). Inner item fills use `corner_radius` (clamped
+  automatically to half the smaller dimension); the outer bar stays square. Labels are single-line and clipped to
   their item; no icons, tooltips, hover, animation, or per-item colors in the MVP.
 - The selected segment follows the engine selection index in real time as the pad
   centroid moves. The HUD maps exactly: dock item `i` occupies the same left-to-right
@@ -1318,10 +1325,11 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   recently opened active dock or overlay-enabled axis is drawn; with one device only one
   can be active at a time). Axes with `overlay = false` (e.g. bottom-edge scrolling) show
   nothing. The popup is mapped when the axis opens and unmapped when it closes.
-- Layout: a horizontal rounded bar centred at top, `3*item_width + 2*item_gap` wide
-  (default 412 px), clamped to the monitor width minus horizontal margins, `item_height`
-  tall with `padding` and `corner_radius` using the `[hud]` theme. Inside, a track
-  (`surface`, 1 px `border`) spans the inner width; a rounded fill in `accent` covers the
+- Layout: a horizontal square full-bleed bar centred at top, `3*item_width + 2*item_gap`
+  wide (default 412 px), clamped to the monitor width minus horizontal margins,
+  `item_height` tall with `padding` using the `[hud]` theme; the compositor rounds the
+  outer window. Inside, an inner track (`surface`, 1 px `border`, rounded by
+  `corner_radius`-derived radius) spans the inner width; a rounded fill in `accent` covers the
   left fraction `value` (clamped 0..1; relative axes use the current effective position,
   absolute axes the last emitted bucket value). The label (`axis.label`, default the axis
   name) is left-aligned and the integer percentage (`round(value_pct)%`) right-aligned in
@@ -1345,8 +1353,8 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 - Toggled by the tray menu (Show pad map / Hide pad map); off by default. Visibility is
   session state and survives config reload; reset when the daemon exits. In `--headless`
   mode there is no pad map.
-- Drawn as a small ARGB card at the configured normalized position (§7.1) with the pad
-  rectangle at the configured aspect ratio (`width_mm : height_mm`, width capped at
+- Drawn as a small square full-bleed card window at the configured normalized position
+  (§7.1) (the compositor rounds the outer corners) with the pad rectangle at the configured aspect ratio (`width_mm : height_mm`, width capped at
   240 px) using `background`/`border`. Every configured zone is outlined/filled in
   `accent` with a label (clipped or omitted when too small); live active contacts of the
   first selected device are drawn as dots in `text`/`accent_text`; a header line shows

@@ -100,6 +100,11 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
         "dock should paint a visible bar, nonzero={}",
         nonzero(&bar0)
     );
+    let corner = image(&conn, popup_win, 0, 0, 1, 1);
+    assert!(
+        corner.iter().any(|b| *b != 0),
+        "outer window corner must be painted full-bleed; compositor rounds it, not egui"
+    );
     hud.apply_outputs(&[Output::DockSelectionChanged { dock: 0, item: 2 }], &cfg);
     hud.sync().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(80));
