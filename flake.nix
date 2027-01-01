@@ -33,6 +33,7 @@
           xdotool
           wmctrl
           xwd
+          dbus
         ];
     in
     {

@@ -116,6 +116,9 @@ pub fn commands_for_output(output: &Output, config: &Config) -> Vec<String> {
             let Some(a) = config.axes.get(*axis) else {
                 return Vec::new();
             };
+            if a.action != crate::config::AxisAction::Command {
+                return Vec::new();
+            }
             vec![render_axis_command(&a.command, &a.name, &a.zone, update)]
         }
         _ => Vec::new(),

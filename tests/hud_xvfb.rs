@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use touchpad_toolkit::config::Config;
 use touchpad_toolkit::engine::{AxisUpdate, Output};
 use touchpad_toolkit::hud::{Hud, PadMapData};
+use touchpad_toolkit::media::MediaPopupData;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, MapState};
 use x11rb::rust_connection::RustConnection;
@@ -149,7 +150,41 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
     std::thread::sleep(std::time::Duration::from_millis(80));
     let bar80 = image(&conn, popup_win, 0, 0, 412, 44);
     assert_ne!(bar25, bar80, "axis fill/label should change with value");
-    hud.apply_outputs(&[Output::AxisClosed { axis: 0 }], &axis_cfg);
+    hud.apply_outputs(
+        &[Output::AxisClosed {
+            axis: 0,
+            committed: true,
+        }],
+        &axis_cfg,
+    );
+    hud.sync().unwrap();
+    assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
+
+    // Media seek popup: two-line timeline card at the same top-centre slot.
+    hud.set_media_popup(Some(MediaPopupData {
+        title: "Test Video".into(),
+        preview_us: 30_000_000,
+        duration_us: 120_000_000,
+    }));
+    hud.sync().unwrap();
+    assert_eq!(map_state(&conn, popup_win), MapState::VIEWABLE);
+    assert_eq!(geometry(&conn, popup_win), (754, 16, 412, 64));
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let media30 = image(&conn, popup_win, 0, 0, 412, 64);
+    assert!(
+        nonzero(&media30) > 1000,
+        "media popup should paint title/time/timeline"
+    );
+    hud.set_media_popup(Some(MediaPopupData {
+        title: "Test Video".into(),
+        preview_us: 90_000_000,
+        duration_us: 120_000_000,
+    }));
+    hud.sync().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let media90 = image(&conn, popup_win, 0, 0, 412, 64);
+    assert_ne!(media30, media90, "media timeline fill should update");
+    hud.set_media_popup(None);
     hud.sync().unwrap();
     assert_eq!(map_state(&conn, popup_win), MapState::UNMAPPED);
 

@@ -16,6 +16,12 @@ x11rb = { version = "0.14", features = ["randr", "shape"] }
 khronos-egl = { version = "6", features = ["static"] }
 glow = "0.18"
 egui = { version = "0.29.1", default-features = false, features = ["default_fonts"] }
+zbus = { version = "6", default-features = false, features = ["comms", "default-rt"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await", "async-await-macro"] }
+async-channel = "2"
+
+[dev-dependencies]
+zbus = { version = "6", default-features = false, features = ["comms", "default-rt", "service"] }
 
 [profile.release]
 opt-level = 3

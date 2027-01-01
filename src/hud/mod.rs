@@ -15,9 +15,10 @@ use egui::{
 };
 use x11rb::protocol::xproto::Visualid;
 
-use crate::config::{Config, HudConfig};
+use crate::config::{AxisAction, Config, HudConfig};
 use crate::engine::Output;
 use crate::gl::egl::EglContext;
+use crate::media::MediaPopupData;
 use crate::zones::Zone;
 use painter::{EguiPainter, parse_hex_color};
 use x11::OverlayWindow;
@@ -34,6 +35,11 @@ pub enum Popup {
         label: String,
         value: f64,
         value_pct: f64,
+    },
+    Media {
+        title: String,
+        preview_us: i64,
+        duration_us: i64,
     },
 }
 
@@ -73,6 +79,31 @@ impl HudModel {
             true
         }
     }
+    pub fn set_media_popup(&mut self, data: Option<MediaPopupData>) -> bool {
+        match data {
+            Some(d) => {
+                let next = Popup::Media {
+                    title: d.title,
+                    preview_us: d.preview_us,
+                    duration_us: d.duration_us,
+                };
+                if self.popup.as_ref() == Some(&next) {
+                    false
+                } else {
+                    self.popup = Some(next);
+                    true
+                }
+            }
+            None => {
+                if matches!(self.popup, Some(Popup::Media { .. })) {
+                    self.popup = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
     pub fn apply_outputs(&mut self, outputs: &[Output], config: &Config) -> bool {
         let mut changed = false;
         for out in outputs {
@@ -104,7 +135,10 @@ impl HudModel {
                     value_pct,
                     overlay,
                 } => {
-                    if *overlay && let Some(a) = config.axes.get(*axis) {
+                    if *overlay
+                        && let Some(a) = config.axes.get(*axis)
+                        && a.action == AxisAction::Command
+                    {
                         self.popup = Some(Popup::Axis {
                             label: a.label.clone(),
                             value: *value,
@@ -119,16 +153,22 @@ impl HudModel {
                         value,
                         value_pct,
                     }) = &mut self.popup
-                        && config.axes.get(*axis).is_some_and(|a| a.label == *label)
+                        && config
+                            .axes
+                            .get(*axis)
+                            .is_some_and(|a| a.action == AxisAction::Command && a.label == *label)
                     {
                         *value = update.value;
                         *value_pct = update.value_pct;
                         changed = true;
                     }
                 }
-                Output::AxisClosed { axis } => {
+                Output::AxisClosed { axis, .. } | Output::AxisLeft { axis, .. } => {
                     if let Some(Popup::Axis { label, .. }) = &self.popup
-                        && config.axes.get(*axis).is_some_and(|a| a.label == *label)
+                        && config
+                            .axes
+                            .get(*axis)
+                            .is_some_and(|a| a.action == AxisAction::Command && a.label == *label)
                     {
                         self.popup = None;
                         changed = true;
@@ -167,6 +207,23 @@ pub fn axis_metrics(monitor_w: f32, hud: &HudConfig) -> (f32, f32) {
     let pref = 3.0 * hud.item_width + 2.0 * hud.item_gap;
     let w = (pref as f32).min((monitor_w - 2.0 * margin).max(48.0));
     (w, hud.item_height as f32)
+}
+
+pub fn media_metrics(monitor_w: f32, hud: &HudConfig) -> (f32, f32) {
+    let (w, axis_h) = axis_metrics(monitor_w, hud);
+    let extra = (hud.font_size as f32 * 0.65 + 10.0).max(14.0);
+    (w, axis_h + extra)
+}
+
+/// Format an MPRIS timestamp as `m:ss` or `h:mm:ss` (durations >= 1 hour).
+pub fn format_media_time(us: i64) -> String {
+    let total_s = (us.max(0) / 1_000_000) as u64;
+    let (h, m, s) = (total_s / 3600, (total_s % 3600) / 60, total_s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -372,6 +429,72 @@ fn paint_axis(
         FontId::proportional(theme.font_size as f32),
         text,
     );
+}
+
+fn paint_media(
+    ctx: &Context,
+    theme: &HudConfig,
+    title: &str,
+    preview_us: i64,
+    duration_us: i64,
+    w: f32,
+    h: f32,
+) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("popup")));
+    let bg = parse_hex_color(&theme.background);
+    let surface = parse_hex_color(&theme.surface);
+    let border = parse_hex_color(&theme.border);
+    let text = parse_hex_color(&theme.text);
+    let accent = parse_hex_color(&theme.accent);
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+    let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
+    painter.rect_filled(rect, r, bg);
+    painter.rect_stroke(rect, r, Stroke::new(1.0_f32, border));
+    let padding = theme.padding as f32;
+    let font = FontId::proportional(theme.font_size as f32);
+    let time = format!(
+        "{} / {}",
+        format_media_time(preview_us),
+        format_media_time(duration_us)
+    );
+    let top_y = padding + theme.font_size as f32 * 0.55;
+    let row = Rect::from_min_max(
+        Pos2::new(padding, padding * 0.4),
+        Pos2::new(w - padding, padding * 0.4 + theme.font_size as f32 + 6.0),
+    );
+    let p = painter.with_clip_rect(row);
+    p.text(
+        Pos2::new(row.min.x, top_y),
+        Align2::LEFT_CENTER,
+        title,
+        font.clone(),
+        text,
+    );
+    p.text(
+        Pos2::new(row.max.x, top_y),
+        Align2::RIGHT_CENTER,
+        time,
+        font,
+        text,
+    );
+    let track_h = 10.0f32.min((h - row.height() - padding).max(6.0));
+    let track = Rect::from_min_max(
+        Pos2::new(padding, h - padding - track_h),
+        Pos2::new(w - padding, h - padding),
+    );
+    let tr = (track_h / 2.0).min(r.max(2.0));
+    painter.rect_filled(track, tr, surface);
+    painter.rect_stroke(track, tr, Stroke::new(1.0_f32, border));
+    let frac = if duration_us > 0 {
+        (preview_us as f64 / duration_us as f64).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let mut fill = track;
+    fill.set_width((track.width() * frac).max(if frac > 0.0 { 2.0 } else { 0.0 }));
+    if fill.width() > 0.0 {
+        painter.rect_filled(fill, tr, accent);
+    }
 }
 
 fn paint_pad_map(ctx: &Context, theme: &HudConfig, data: &PadMapData, layout: &PadMapLayout) {
@@ -690,6 +813,12 @@ impl Hud {
         }
     }
 
+    pub fn set_media_popup(&mut self, data: Option<MediaPopupData>) {
+        if self.model.set_media_popup(data) {
+            self.popup_dirty = true;
+        }
+    }
+
     pub fn clear_popup(&mut self) {
         if self.model.popup.take().is_some() {
             self.popup_dirty = true;
@@ -777,6 +906,31 @@ impl Hud {
                         (label.clone(), *value, *value_pct, self.model.theme.clone());
                     self.popup.paint(wu, hu, move |ctx, wf, hf| {
                         paint_axis(ctx, &theme, &label, value, value_pct, wf, hf)
+                    })?;
+                    self.popup_dirty = false;
+                }
+            }
+            Some(Popup::Media {
+                title,
+                preview_us,
+                duration_us,
+            }) => {
+                let (w, h) = media_metrics(mon_wf, &self.model.theme);
+                let (x, y) = popup_origin(mon_wf, w, &self.model.theme);
+                let (wu, hu) = (
+                    w.round().clamp(1.0, u16::MAX as f32) as u16,
+                    h.round().clamp(1.0, u16::MAX as f32) as u16,
+                );
+                self.popup.prepare(x, y, wu, hu, false)?;
+                if self.popup_dirty || !self.popup.painted {
+                    let (title, preview_us, duration_us, theme) = (
+                        title.clone(),
+                        *preview_us,
+                        *duration_us,
+                        self.model.theme.clone(),
+                    );
+                    self.popup.paint(wu, hu, move |ctx, wf, hf| {
+                        paint_media(ctx, &theme, &title, preview_us, duration_us, wf, hf)
                     })?;
                     self.popup_dirty = false;
                 }
@@ -1035,7 +1189,13 @@ mod tests {
                 value_pct: 60.0
             })
         );
-        a.apply_outputs(&[Output::AxisClosed { axis: 0 }], &cfg_axis);
+        a.apply_outputs(
+            &[Output::AxisClosed {
+                axis: 0,
+                committed: true,
+            }],
+            &cfg_axis,
+        );
         assert!(a.popup.is_none());
 
         let cfg_no = Config::parse(
@@ -1064,6 +1224,72 @@ mod tests {
         assert!(n.is_visible());
         n.set_pad_map(None);
         assert!(!n.is_visible());
+    }
+
+    #[test]
+    fn media_popup_model_metrics_and_time_formatting() {
+        let hud = hud();
+        let cfg = Config::parse(
+            "[zones]\nbottom={rect=[0,88,100,12]}\n[[axes]]\nname='seek'\nzone='bottom'\naxis='x'\nfingers=1\nmode='absolute'\naction='media_seek'\noverlay=true\n",
+        )
+        .unwrap();
+        let mut m = HudModel::new(hud.clone());
+        // Engine outputs for a media axis do not create the generic slider popup.
+        m.apply_outputs(
+            &[
+                Output::AxisOpened {
+                    axis: 0,
+                    value: 0.5,
+                    value_pct: 50.0,
+                    overlay: true,
+                },
+                Output::AxisChanged {
+                    axis: 0,
+                    update: crate::engine::AxisUpdate {
+                        value: 0.5,
+                        value_pct: 50.0,
+                        steps: 1,
+                        delta_steps: 0,
+                        delta_pct: 0.0,
+                    },
+                },
+            ],
+            &cfg,
+        );
+        assert!(m.popup.is_none());
+        let data = MediaPopupData {
+            title: "Video".into(),
+            preview_us: 65_000_000,
+            duration_us: 125_000_000,
+        };
+        assert!(m.set_media_popup(Some(data.clone())));
+        assert!(!m.set_media_popup(Some(data.clone())));
+        assert_eq!(
+            m.popup,
+            Some(Popup::Media {
+                title: "Video".into(),
+                preview_us: 65_000_000,
+                duration_us: 125_000_000
+            })
+        );
+        // A media popup is not cleared by command-axis close outputs.
+        m.apply_outputs(
+            &[Output::AxisClosed {
+                axis: 0,
+                committed: true,
+            }],
+            &cfg,
+        );
+        assert!(matches!(m.popup, Some(Popup::Media { .. })));
+        assert!(m.set_media_popup(None));
+        assert!(m.popup.is_none());
+        assert_eq!(format_media_time(0), "0:00");
+        assert_eq!(format_media_time(65_000_000), "1:05");
+        assert_eq!(format_media_time(3_665_000_000), "1:01:05");
+        let (_, ah) = axis_metrics(1920.0, &hud);
+        let (mw, mh) = media_metrics(1920.0, &hud);
+        assert_eq!(mw, 412.0);
+        assert!(mh > ah);
     }
 
     #[test]

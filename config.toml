@@ -36,6 +36,15 @@ timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no tim
 # contacts to lift before the next sequence can start.
 
 # ---------------------------------------------------------------------------
+# Native media seeking (MPRIS2 over the session D-Bus)
+#   player = "auto"                          prefer playing, then recent paused
+#   player = "org.mpris.MediaPlayer2.vlc"    exact player bus name
+# mpv needs the mpv-mpris plugin; browsers/VLC expose MPRIS themselves.
+# ---------------------------------------------------------------------------
+[media]
+player = "auto"
+
+# ---------------------------------------------------------------------------
 # Named touchpad zones (percent of the calibrated pad; x right, y down)
 #   rect = [x, y, width, height]   (0..100, must fit inside the pad)
 # ---------------------------------------------------------------------------
@@ -43,9 +52,9 @@ timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no tim
 top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }
 left-edge = { rect = [0.0, 12.0, 10.0, 76.0] }
 right-edge = { rect = [90.0, 12.0, 10.0, 76.0] }
+bottom-edge = { rect = [0.0, 88.0, 100.0, 12.0] }
 
 # More zones you can adapt (uncomment and reference from a binding or dock):
-# bottom-edge = { rect = [0.0, 88.0, 100.0, 12.0] }
 # top-left = { rect = [0.0, 0.0, 25.0, 25.0] }
 # top-right = { rect = [75.0, 0.0, 25.0, 25.0] }
 # bottom-left = { rect = [0.0, 75.0, 25.0, 25.0] }
@@ -184,16 +193,25 @@ command = "xdotool key super+Escape"
 #                      an update on open and whenever the bucket changes.
 #   mode = "relative"  movement accumulates into whole step_pct steps, emitted at most
 #                      once per frame; residual below one step is dropped on release.
+#                      Relative command axes keep a persistent 50%-initialized level.
 #
-# overlay = true shows a small top-centre slider popup with `label` and percent while
-# the axis is active. Use overlay = false for silent controls like scrolling.
+# action = "command" (default) runs the shell command with axis placeholders.
+# action = "media_seek" controls the selected MPRIS2 player (no command): absolute
+#   mode maps pad position to the timeline; relative mode moves in seek_step_ms steps
+#   (100..=60000, default 5000, relative only) from the current position.
+# on_leave = "continue" (default) keeps tracking outside the zone; "cancel" stops;
+#   "undo" (media_seek only) also restores the position at gesture start.
+#
+# overlay = true shows a small top-centre popup while the axis is active (slider for
+# command axes, track title + time + timeline for media seek). Use overlay = false for
+# silent controls like scrolling.
 #
 # Axis placeholders: {axis} {zone} {value} {value_pct} {steps} {delta_steps} {delta_pct}
 # ---------------------------------------------------------------------------
 
 # Bottom-edge horizontal drag -> vertical wheel scroll (silent, relative).
 # Sliding right emits positive delta_steps (wheel down via button 5); left is negative
-# (wheel up via button 4). Uncomment bottom-edge in [zones] too.
+# (wheel up via button 4). Comment out the active Seek axis below if using this.
 # [[axes]]
 # name = "bottom-edge-scroll"
 # zone = "bottom-edge"
@@ -204,20 +222,6 @@ command = "xdotool key super+Escape"
 # step_pct = 3.0
 # overlay = false
 # command = "if [ {delta_steps} -gt 0 ]; then xdotool click --repeat {steps} 5; else xdotool click --repeat {steps} 4; fi"
-
-# Bottom-edge three-finger drag -> seek a media player to an absolute percentage.
-# Replace the command with your script/player control; {value_pct} is 0.00..100.00.
-# [[axes]]
-# name = "seek"
-# zone = "bottom-edge"
-# axis = "x"
-# fingers = 3
-# hold_ms = 0
-# mode = "absolute"
-# step_pct = 0.5
-# label = "Seek"
-# overlay = true
-# command = "/home/you/.local/bin/media-seek --percent {value_pct}"
 
 # Left-edge vertical drag -> brightness, top = high (invert = true), with a popup.
 [[axes]]
@@ -247,18 +251,37 @@ label = "Volume"
 overlay = true
 command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
-# Relative media seek variant (interpret delta_pct as percent of track duration):
+# Native MPRIS2 media seek variants. The active default below uses absolute mode
+# (finger position maps to the timeline); switch to relative mode + seek_step_ms for
+# fixed time steps from the current position. on_leave="undo" restores the starting
+# position if the finger drifts above the bottom edge.
+[[axes]]
+name = "seek"
+zone = "bottom-edge"
+axis = "x"
+fingers = 1
+hold_ms = 0
+action = "media_seek"
+mode = "absolute"
+step_pct = 0.5
+on_leave = "undo"
+label = "Seek"
+overlay = true
+
+# Relative media seek variant (comment out the absolute axis above):
 # [[axes]]
 # name = "seek-relative"
 # zone = "bottom-edge"
 # axis = "x"
-# fingers = 3
+# fingers = 1
 # hold_ms = 0
+# action = "media_seek"
 # mode = "relative"
-# step_pct = 1.0
+# step_pct = 2.0
+# seek_step_ms = 5000
+# on_leave = "undo"
 # label = "Seek"
 # overlay = true
-# command = "/home/you/.local/bin/media-seek --relative-percent {delta_pct}"
 
 # ---------------------------------------------------------------------------
 # Quick-actions dock: touchpad-driven overlay shown at the top of the screen.

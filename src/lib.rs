@@ -10,6 +10,7 @@ pub mod gesture;
 pub mod gl;
 pub mod hud;
 pub mod input;
+pub mod media;
 pub mod replay;
 pub mod session;
 pub mod trace;

@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Instant;
 
 use crate::actions::{Executor, commands_for_output};
-use crate::config::{Config, load_config};
+use crate::config::{AxisAction, Config, load_config};
 use crate::config_ui::{ConfigUi, UiAction};
 use crate::engine::{Contact, Engine, Output};
 use crate::hud::{Hud, PadMapData};
 use crate::input;
 use crate::input::OpenTouchpad;
+use crate::media::{MediaController, MediaService};
 use crate::tray::{Tray, TrayAction};
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -198,9 +199,14 @@ fn dispatch_outputs(outputs: Vec<Output>, config: &Config, executor: &mut Execut
                     update.delta_steps,
                     update.delta_pct
                 ),
-                Output::AxisClosed { axis } => {
-                    eprintln!("touchpad-toolkit: axis {} closed", config.axes[*axis].name)
-                }
+                Output::AxisClosed { axis, committed } => eprintln!(
+                    "touchpad-toolkit: axis {} closed (committed={})",
+                    config.axes[*axis].name, committed
+                ),
+                Output::AxisLeft { axis, undo } => eprintln!(
+                    "touchpad-toolkit: axis {} left zone (undo={})",
+                    config.axes[*axis].name, undo
+                ),
             }
         }
         for cmd in commands_for_output(out, config) {
@@ -221,6 +227,163 @@ fn apply_hud_outputs(hud: &mut Option<Hud>, outs: &[Output], config: &Config) {
     if let Some(h) = hud.as_mut() {
         h.apply_outputs(outs, config);
     }
+}
+
+struct MediaRuntime {
+    service: MediaService,
+    controller: MediaController,
+}
+
+fn has_media_axes(config: &Config) -> bool {
+    config
+        .axes
+        .iter()
+        .any(|a| a.action == AxisAction::MediaSeek)
+}
+
+fn start_media(config: &Config, dry_run: bool, verbose: bool) -> Option<MediaRuntime> {
+    if dry_run || !has_media_axes(config) {
+        return None;
+    }
+    match MediaService::start(config.media.player.clone()) {
+        Ok(service) => {
+            if verbose {
+                eprintln!(
+                    "touchpad-toolkit: media backend started (player={})",
+                    config.media.player
+                );
+            }
+            Some(MediaRuntime {
+                service,
+                controller: MediaController::new(),
+            })
+        }
+        Err(e) => {
+            eprintln!("touchpad-toolkit: media backend unavailable: {e}");
+            None
+        }
+    }
+}
+
+fn flush_media_commands(media: &mut Option<MediaRuntime>, now: u64, verbose: bool) -> bool {
+    let Some(m) = media.as_mut() else {
+        return false;
+    };
+    let mut sent = false;
+    while let Some(cmd) = m.controller.advance(now) {
+        if verbose {
+            eprintln!(
+                "touchpad-toolkit: media seek {} target={} us (fallback offset {} us)",
+                cmd.bus_name, cmd.target_us, cmd.fallback_offset_us
+            );
+        }
+        if m.service.send_seek(cmd) {
+            sent = true;
+        }
+    }
+    sent
+}
+
+fn sync_media_popup(media: &mut Option<MediaRuntime>, hud: &mut Option<Hud>) {
+    let popup = media.as_ref().and_then(|m| m.controller.popup());
+    if let Some(h) = hud.as_mut() {
+        h.set_media_popup(popup);
+    }
+}
+
+/// Feed media events/timers and route engine axis outputs to the media controller.
+fn pump_media(media: &mut Option<MediaRuntime>, hud: &mut Option<Hud>, now: u64, verbose: bool) {
+    let events = match media.as_mut() {
+        Some(m) => m.service.poll_events(),
+        None => return,
+    };
+    if let Some(m) = media.as_mut() {
+        for event in events {
+            match event {
+                crate::media::MediaEvent::Player(snapshot) => {
+                    m.controller.on_player(snapshot, now);
+                }
+                crate::media::MediaEvent::SeekDone { command_id, ok } => {
+                    if verbose && !ok {
+                        eprintln!("touchpad-toolkit: media seek {command_id} failed");
+                    }
+                    m.controller.on_seek_done(command_id, ok, now);
+                }
+            }
+        }
+    }
+    flush_media_commands(media, now, verbose);
+    sync_media_popup(media, hud);
+}
+
+fn handle_outputs(
+    outs: Vec<Output>,
+    config: &Config,
+    hud: &mut Option<Hud>,
+    media: &mut Option<MediaRuntime>,
+    executor: &mut Executor,
+    verbose: bool,
+    now: u64,
+) {
+    if let Some(m) = media.as_mut() {
+        for out in &outs {
+            match out {
+                Output::AxisOpened { axis, overlay, .. } => {
+                    if let Some(a) = config.axes.get(*axis)
+                        && a.action == AxisAction::MediaSeek
+                    {
+                        m.controller.open(
+                            *axis,
+                            *overlay,
+                            a.mode,
+                            a.seek_step_ms.unwrap_or(5000),
+                            &a.label,
+                            now,
+                        );
+                    }
+                }
+                Output::AxisChanged { axis, update } => {
+                    if let Some(a) = config.axes.get(*axis)
+                        && a.action == AxisAction::MediaSeek
+                    {
+                        m.controller.on_axis_update(a.mode, update, now);
+                    }
+                }
+                Output::AxisClosed { axis, committed } => {
+                    if let Some(a) = config.axes.get(*axis)
+                        && a.action == AxisAction::MediaSeek
+                    {
+                        m.controller.on_close(*committed, now);
+                    }
+                }
+                Output::AxisLeft { axis, undo } => {
+                    if let Some(a) = config.axes.get(*axis)
+                        && a.action == AxisAction::MediaSeek
+                    {
+                        m.controller.on_leave(*undo, now);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    flush_media_commands(media, now, verbose);
+    apply_hud_outputs(hud, &outs, config);
+    sync_media_popup(media, hud);
+    dispatch_outputs(outs, config, executor, verbose);
+}
+
+fn reconfigure_media(
+    media: &mut Option<MediaRuntime>,
+    config: &Config,
+    dry_run: bool,
+    verbose: bool,
+) {
+    if let Some(mut old) = media.take() {
+        old.controller.cancel_scrub();
+        old.service.shutdown();
+    }
+    *media = start_media(config, dry_run, verbose);
 }
 
 fn pad_map_data(runtimes: &[DeviceRuntime], config: &Config, paused: bool) -> Option<PadMapData> {
@@ -383,6 +546,7 @@ pub fn run_daemon(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut executor = Executor::new(config_dir, dry_run, verbose);
+    let mut media = start_media(&config, dry_run, verbose);
     let mut runtimes = build_runtimes(input::select_and_open(&config.device)?, &config);
     let mut paused = false;
     let mut hud: Option<Hud> = if headless {
@@ -425,8 +589,15 @@ pub fn run_daemon(
         if !paused {
             for rt in &mut runtimes {
                 let outs = rt.engine.advance(now);
-                apply_hud_outputs(&mut hud, &outs, &config);
-                dispatch_outputs(outs, &config, &mut executor, verbose);
+                handle_outputs(
+                    outs,
+                    &config,
+                    &mut hud,
+                    &mut media,
+                    &mut executor,
+                    verbose,
+                    now,
+                );
             }
         }
         sync_hud(
@@ -453,6 +624,15 @@ pub fn run_daemon(
             Some(deadline) => Some((deadline - now).min(i32::MAX as u64) as i32),
             None => None,
         };
+        let media_timeout = media.as_ref().and_then(|m| {
+            m.controller.next_deadline_ms().map(|deadline| {
+                if deadline <= now {
+                    0
+                } else {
+                    (deadline - now).min(i32::MAX as u64) as i32
+                }
+            })
+        });
         let ui_timeout = config_ui
             .as_ref()
             .and_then(|ui| ui.next_repaint_deadline())
@@ -467,12 +647,16 @@ pub fn run_daemon(
                         .min(i32::MAX as u128) as i32
                 }
             });
-        let timeout = match (engine_timeout, ui_timeout) {
-            (Some(engine), Some(ui)) => engine.min(ui),
-            (Some(engine), None) => engine,
-            (None, Some(ui)) => ui,
-            (None, None) => -1,
+        let mut timeout: Option<i32> = match (engine_timeout, ui_timeout) {
+            (Some(engine), Some(ui)) => Some(engine.min(ui)),
+            (Some(engine), None) => Some(engine),
+            (None, Some(ui)) => Some(ui),
+            (None, None) => None,
         };
+        if let Some(mt) = media_timeout {
+            timeout = Some(timeout.map_or(mt, |t| t.min(mt)));
+        }
+        let timeout = timeout.unwrap_or(-1);
         let mut pfds: Vec<libc::pollfd> = runtimes
             .iter()
             .map(|r| libc::pollfd {
@@ -481,6 +665,13 @@ pub fn run_daemon(
                 revents: 0,
             })
             .collect();
+        if let Some(m) = media.as_ref() {
+            pfds.push(libc::pollfd {
+                fd: m.service.event_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
         let signal_idx = pfds.len();
         pfds.push(libc::pollfd {
             fd: signals.read_fd,
@@ -550,8 +741,15 @@ pub fn run_daemon(
                                     }
                                 } else {
                                     let outs = rt.engine.on_frame(now, &frame);
-                                    apply_hud_outputs(&mut hud, &outs, &config);
-                                    dispatch_outputs(outs, &config, &mut executor, verbose);
+                                    handle_outputs(
+                                        outs,
+                                        &config,
+                                        &mut hud,
+                                        &mut media,
+                                        &mut executor,
+                                        verbose,
+                                        now,
+                                    );
                                 }
                             }
                         }
@@ -592,6 +790,9 @@ pub fn run_daemon(
                             paused = !paused;
                             if paused {
                                 reset_engines(&mut runtimes);
+                                if let Some(m) = media.as_mut() {
+                                    m.controller.cancel_scrub();
+                                }
                                 if let Some(h) = hud.as_mut() {
                                     h.clear_popup();
                                 }
@@ -639,7 +840,10 @@ pub fn run_daemon(
                             paused,
                             show_pad_map,
                         ) {
-                            Ok(()) => eprintln!("touchpad-toolkit: config reloaded"),
+                            Ok(()) => {
+                                reconfigure_media(&mut media, &config, dry_run, verbose);
+                                eprintln!("touchpad-toolkit: config reloaded");
+                            }
                             Err(e) => eprintln!(
                                 "touchpad-toolkit: reload failed (keeping previous config): {e}"
                             ),
@@ -652,6 +856,8 @@ pub fn run_daemon(
                 }
             }
         }
+        let loop_now = now_ms(start);
+        pump_media(&mut media, &mut hud, loop_now, verbose);
         if let Some(ui) = config_ui.as_mut() {
             let actions = ui.tick();
             let mut close_ui = false;
@@ -667,9 +873,12 @@ pub fn run_daemon(
                             paused,
                             show_pad_map,
                         ) {
-                            Ok(()) => eprintln!(
-                                "touchpad-toolkit: configuration applied from settings window"
-                            ),
+                            Ok(()) => {
+                                reconfigure_media(&mut media, &config, dry_run, verbose);
+                                eprintln!(
+                                    "touchpad-toolkit: configuration applied from settings window"
+                                );
+                            }
                             Err(e) => eprintln!(
                                 "touchpad-toolkit: apply failed (keeping previous config): {e}"
                             ),

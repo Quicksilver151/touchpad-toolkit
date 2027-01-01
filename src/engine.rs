@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{Axis, AxisKind, AxisMode, Config, Dock, Trigger};
+use crate::config::{Axis, AxisAction, AxisKind, AxisMode, AxisOnLeave, Config, Dock, Trigger};
 use crate::gesture::{Direction, GateConstraint, Gesture, GestureKind, PinchMotion};
 use crate::zones::{Point, Zone};
 
@@ -97,6 +97,11 @@ pub enum Output {
     },
     AxisClosed {
         axis: usize,
+        committed: bool,
+    },
+    AxisLeft {
+        axis: usize,
+        undo: bool,
     },
 }
 
@@ -801,12 +806,15 @@ impl Engine {
                         last_bucket: Some(bucket),
                     });
                 } else {
-                    let stored = self
-                        .axis_values
-                        .get(i)
-                        .copied()
-                        .unwrap_or(0.5)
-                        .clamp(0.0, 1.0);
+                    let stored = if axis.action == AxisAction::MediaSeek {
+                        0.0
+                    } else {
+                        self.axis_values
+                            .get(i)
+                            .copied()
+                            .unwrap_or(0.5)
+                            .clamp(0.0, 1.0)
+                    };
                     outs.push(Output::AxisOpened {
                         axis: i,
                         value: stored,
@@ -940,19 +948,30 @@ impl Engine {
                     if owned.accumulator.abs() < 1e-12 {
                         owned.accumulator = 0.0;
                     }
-                    let old = self.axis_values.get(i).copied().unwrap_or(0.5);
-                    let stored = (old + sign as f64 * k as f64 * step).clamp(0.0, 1.0);
-                    if (stored - old).abs() > 1e-12 {
-                        self.axis_values[i] = stored;
-                        let delta_steps = sign * k as i64;
+                    let delta_steps = sign * k as i64;
+                    if axis.action == AxisAction::MediaSeek {
                         let update = AxisUpdate {
-                            value: stored,
-                            value_pct: stored * 100.0,
+                            value: 0.0,
+                            value_pct: 0.0,
                             steps: k as u32,
                             delta_steps,
-                            delta_pct: delta_steps as f64 * axis.step_pct,
+                            delta_pct: 0.0,
                         };
                         outs.push(Output::AxisChanged { axis: i, update });
+                    } else {
+                        let old = self.axis_values.get(i).copied().unwrap_or(0.5);
+                        let stored = (old + sign as f64 * k as f64 * step).clamp(0.0, 1.0);
+                        if (stored - old).abs() > 1e-12 {
+                            self.axis_values[i] = stored;
+                            let update = AxisUpdate {
+                                value: stored,
+                                value_pct: stored * 100.0,
+                                steps: k as u32,
+                                delta_steps,
+                                delta_pct: delta_steps as f64 * axis.step_pct,
+                            };
+                            outs.push(Output::AxisChanged { axis: i, update });
+                        }
                     }
                 }
             }
@@ -1031,10 +1050,27 @@ impl Engine {
             }
             State::AxisOwned(owned) => {
                 if normalized.is_empty() {
-                    outs.push(Output::AxisClosed { axis: owned.index });
+                    outs.push(Output::AxisClosed {
+                        axis: owned.index,
+                        committed: true,
+                    });
                     self.state = State::Idle;
                 } else {
-                    outs.extend(self.update_owned_axis(owned, &normalized));
+                    let axis = &self.config.axes[owned.index];
+                    let left = if axis.on_leave != AxisOnLeave::Continue {
+                        centroid(&normalized).is_some_and(|c| !self.zone_contains(&axis.zone, c))
+                    } else {
+                        false
+                    };
+                    if left {
+                        outs.push(Output::AxisLeft {
+                            axis: owned.index,
+                            undo: axis.on_leave == AxisOnLeave::Undo,
+                        });
+                        self.state = State::Suppressed;
+                    } else {
+                        outs.extend(self.update_owned_axis(owned, &normalized));
+                    }
                 }
             }
         }
@@ -1057,7 +1093,10 @@ impl Engine {
                 self.state = State::Suppressed;
             }
             State::AxisOwned(owned) => {
-                outs.push(Output::AxisClosed { axis: owned.index });
+                outs.push(Output::AxisClosed {
+                    axis: owned.index,
+                    committed: false,
+                });
                 self.state = State::Suppressed;
             }
         }
@@ -1555,7 +1594,13 @@ command=\"seek {value_pct}\"
             (upd.delta_steps, upd.delta_pct, upd.value_pct),
             (-2, -20.0, 40.0)
         );
-        assert_eq!(a.on_frame(200, &[]), vec![Output::AxisClosed { axis: 0 }]);
+        assert_eq!(
+            a.on_frame(200, &[]),
+            vec![Output::AxisClosed {
+                axis: 0,
+                committed: true,
+            }]
+        );
 
         let rel_cfg = "\
 [[axes]]
@@ -1616,7 +1661,13 @@ command=\"scroll {steps} {delta_steps} {delta_pct}\"
         );
         assert!((ups[0].value_pct - 55.0).abs() < 1e-9);
         // Residual dropped on close; no update on the lift frame.
-        assert_eq!(r.on_frame(300, &[]), vec![Output::AxisClosed { axis: 0 }]);
+        assert_eq!(
+            r.on_frame(300, &[]),
+            vec![Output::AxisClosed {
+                axis: 0,
+                committed: true,
+            }]
+        );
         // Stored value persists into the next gesture.
         let out = r.on_frame(400, &fr(&[(0, 1, 0.90, 0.9)]));
         assert_eq!(out.len(), 1);
@@ -1648,6 +1699,147 @@ command=\"scroll {steps} {delta_steps} {delta_pct}\"
         assert_eq!(ups.len(), 1);
         assert_eq!(ups[0].delta_steps, 1);
         assert!((ups[0].value_pct - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn media_axes_use_absolute_and_relative_gesture_semantics() {
+        let abs_cfg = "\
+[[axes]]
+name=\"seek\"
+zone=\"bottom\"
+axis=\"x\"
+fingers=1
+mode=\"absolute\"
+step_pct=10.0
+action=\"media_seek\"
+overlay=true
+";
+        let mut a = engine(abs_cfg);
+        let out = a.on_frame(0, &fr(&[(0, 1, 0.50, 0.9)]));
+        assert_eq!(
+            out[0],
+            Output::AxisOpened {
+                axis: 0,
+                value: 0.5,
+                value_pct: 50.0,
+                overlay: true
+            }
+        );
+        assert!(matches!(out[1], Output::AxisChanged { .. }));
+        let out = a.on_frame(100, &fr(&[(0, 1, 0.60, 0.9)]));
+        assert!(matches!(out.as_slice(), [Output::AxisChanged { .. }]));
+        assert_eq!(
+            a.on_frame(200, &[]),
+            vec![Output::AxisClosed {
+                axis: 0,
+                committed: true
+            }]
+        );
+
+        let rel_cfg = "\
+[[axes]]
+name=\"seek-rel\"
+zone=\"bottom\"
+axis=\"x\"
+fingers=2
+mode=\"relative\"
+step_pct=5.0
+seek_step_ms=2000
+action=\"media_seek\"
+overlay=true
+";
+        let mut r = engine(rel_cfg);
+        let out = r.on_frame(0, &fr(&[(0, 1, 0.10, 0.9), (1, 2, 0.10, 0.9)]));
+        assert_eq!(
+            out,
+            vec![Output::AxisOpened {
+                axis: 0,
+                value: 0.0,
+                value_pct: 0.0,
+                overlay: true
+            }]
+        );
+        // +12% => 2 whole steps; relative media emits deltas, not a stored level.
+        let out = r.on_frame(100, &fr(&[(0, 1, 0.22, 0.9), (1, 2, 0.22, 0.9)]));
+        let upd = out
+            .iter()
+            .find_map(|o| match o {
+                Output::AxisChanged { update, .. } => Some(*update),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((upd.steps, upd.delta_steps), (2, 2));
+        assert_eq!(upd.value_pct, 0.0);
+        assert_eq!(r.axis_values[0], 0.5, "media axis never edits stored level");
+        // Residual +2% then -7% => -1 step (no persistent stored clamp).
+        let out = r.on_frame(200, &fr(&[(0, 1, 0.13, 0.9), (1, 2, 0.13, 0.9)]));
+        let upd = out
+            .iter()
+            .find_map(|o| match o {
+                Output::AxisChanged { update, .. } => Some(*update),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((upd.steps, upd.delta_steps), (1, -1));
+        assert_eq!(r.axis_values[0], 0.5);
+    }
+
+    #[test]
+    fn axis_leave_continue_cancel_and_undo() {
+        let zone_cfg = |on_leave: &str| {
+            format!(
+                "[[axes]]\nname=\"seek\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\nstep_pct=10.0\naction=\"media_seek\"\non_leave=\"{on_leave}\"\noverlay=true\n"
+            )
+        };
+        // continue keeps updating outside the zone.
+        let mut c = engine(&zone_cfg("continue"));
+        let _ = c.on_frame(0, &fr(&[(0, 1, 0.50, 0.9)]));
+        let out = c.on_frame(50, &fr(&[(0, 1, 0.20, 0.5)]));
+        assert!(!out.iter().any(|o| matches!(o, Output::AxisLeft { .. })));
+        assert_eq!(
+            c.on_frame(100, &[]),
+            vec![Output::AxisClosed {
+                axis: 0,
+                committed: true
+            }]
+        );
+
+        // cancel leaves without committed close and suppresses until all-up.
+        let mut x = engine(&zone_cfg("cancel"));
+        let _ = x.on_frame(0, &fr(&[(0, 1, 0.50, 0.9)]));
+        assert_eq!(
+            x.on_frame(50, &fr(&[(0, 1, 0.20, 0.5)])),
+            vec![Output::AxisLeft {
+                axis: 0,
+                undo: false
+            }]
+        );
+        assert!(x.on_frame(60, &fr(&[(0, 1, 0.50, 0.9)])).is_empty());
+        assert!(x.on_frame(70, &[]).is_empty());
+        assert!(x.is_idle());
+
+        // undo leaves with undo flag and also requires all contacts up.
+        let mut u = engine(&zone_cfg("undo"));
+        let _ = u.on_frame(0, &fr(&[(0, 1, 0.50, 0.9)]));
+        assert_eq!(
+            u.on_frame(50, &fr(&[(0, 1, 0.20, 0.5)])),
+            vec![Output::AxisLeft {
+                axis: 0,
+                undo: true
+            }]
+        );
+        assert!(u.on_frame(60, &fr(&[(0, 1, 0.50, 0.9)])).is_empty());
+
+        // Reset is an uncommitted close (no undo).
+        let mut z = engine(&zone_cfg("undo"));
+        let _ = z.on_frame(0, &fr(&[(0, 1, 0.50, 0.9)]));
+        assert_eq!(
+            z.reset(),
+            vec![Output::AxisClosed {
+                axis: 0,
+                committed: false
+            }]
+        );
     }
 
     #[test]

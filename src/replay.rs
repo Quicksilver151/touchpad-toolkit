@@ -76,9 +76,14 @@ fn dispatch_outputs(config: &Config, executor: &mut Executor, outputs: Vec<Outpu
                     update.delta_steps,
                     update.delta_pct
                 ),
-                Output::AxisClosed { axis } => {
-                    eprintln!("replay: axis {} closed", config.axes[*axis].name)
-                }
+                Output::AxisClosed { axis, committed } => eprintln!(
+                    "replay: axis {} closed (committed={})",
+                    config.axes[*axis].name, committed
+                ),
+                Output::AxisLeft { axis, undo } => eprintln!(
+                    "replay: axis {} left zone (undo={})",
+                    config.axes[*axis].name, undo
+                ),
                 Output::BindingFired { binding, .. } => {
                     eprintln!("replay: binding {} fired", config.bindings[*binding].name)
                 }

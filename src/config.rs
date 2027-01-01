@@ -190,6 +190,53 @@ impl AxisMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AxisAction {
+    #[default]
+    Command,
+    MediaSeek,
+}
+
+impl AxisAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AxisAction::Command => "command",
+            AxisAction::MediaSeek => "media_seek",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AxisOnLeave {
+    #[default]
+    Continue,
+    Cancel,
+    Undo,
+}
+
+impl AxisOnLeave {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AxisOnLeave::Continue => "continue",
+            AxisOnLeave::Cancel => "cancel",
+            AxisOnLeave::Undo => "undo",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaConfig {
+    pub player: String,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            player: "auto".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Axis {
     pub name: String,
@@ -202,6 +249,10 @@ pub struct Axis {
     pub invert: bool,
     pub label: String,
     pub overlay: bool,
+    pub action: AxisAction,
+    pub on_leave: AxisOnLeave,
+    /// Present only for `action = media_seek` with `mode = relative`; defaults to 5000.
+    pub seek_step_ms: Option<u64>,
     pub command: String,
 }
 
@@ -224,6 +275,7 @@ pub struct Dock {
 pub struct Config {
     pub device: DeviceConfig,
     pub engine: EngineConfig,
+    pub media: MediaConfig,
     pub zones: BTreeMap<String, Zone>,
     pub hud: HudConfig,
     pub bindings: Vec<Binding>,
@@ -237,6 +289,7 @@ pub struct Config {
 struct RawConfig {
     device: RawDevice,
     engine: RawEngine,
+    media: RawMedia,
     zones: BTreeMap<String, RawZone>,
     hud: RawHud,
     bindings: Vec<RawBinding>,
@@ -307,6 +360,20 @@ impl Default for RawEngine {
 #[serde(deny_unknown_fields)]
 struct RawZone {
     rect: [f64; 4],
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawMedia {
+    player: String,
+}
+
+impl Default for RawMedia {
+    fn default() -> Self {
+        Self {
+            player: "auto".into(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -400,7 +467,8 @@ struct RawAxis {
     axis: String,
     fingers: u8,
     mode: String,
-    command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
     #[serde(default)]
     hold_ms: u64,
     #[serde(default = "default_step_pct")]
@@ -411,10 +479,38 @@ struct RawAxis {
     label: Option<String>,
     #[serde(default)]
     overlay: bool,
+    #[serde(
+        default = "default_axis_action",
+        skip_serializing_if = "is_default_axis_action"
+    )]
+    action: String,
+    #[serde(
+        default = "default_axis_on_leave",
+        skip_serializing_if = "is_default_axis_on_leave"
+    )]
+    on_leave: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seek_step_ms: Option<u64>,
 }
 
 fn default_step_pct() -> f64 {
     2.0
+}
+
+fn default_axis_action() -> String {
+    "command".into()
+}
+
+fn default_axis_on_leave() -> String {
+    "continue".into()
+}
+
+fn is_default_axis_action(value: &str) -> bool {
+    value == "command"
+}
+
+fn is_default_axis_on_leave(value: &str) -> bool {
+    value == "continue"
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -474,6 +570,26 @@ fn validate_zone_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn validate_media_player(value: &str) -> Result<String, ConfigError> {
+    let v = value.trim();
+    if v == "auto" {
+        return Ok(v.to_string());
+    }
+    const PREFIX: &str = "org.mpris.MediaPlayer2.";
+    if !v.starts_with(PREFIX)
+        || v.len() <= PREFIX.len()
+        || v.len() > 255
+        || !v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+    {
+        return Err(ConfigError::new(format!(
+            "media.player: expected \"auto\" or an exact org.mpris.MediaPlayer2.* bus name, got {value:?}"
+        )));
+    }
+    Ok(v.to_string())
 }
 
 fn parse_trigger(
@@ -588,6 +704,9 @@ impl Config {
                 gate_slop_mm: self.engine.gate_slop_mm,
                 timeout_ms: self.engine.timeout_ms,
             },
+            media: RawMedia {
+                player: self.media.player.clone(),
+            },
             zones: self
                 .zones
                 .values()
@@ -649,12 +768,15 @@ impl Config {
                     axis: a.axis.as_str().into(),
                     fingers: a.fingers,
                     mode: a.mode.as_str().into(),
-                    command: a.command.clone(),
+                    command: (a.action == AxisAction::Command).then(|| a.command.clone()),
                     hold_ms: a.hold_ms,
                     step_pct: a.step_pct,
                     invert: a.invert,
                     label: Some(a.label.clone()),
                     overlay: a.overlay,
+                    action: a.action.as_str().into(),
+                    on_leave: a.on_leave.as_str().into(),
+                    seek_step_ms: a.seek_step_ms,
                 })
                 .collect(),
             docks: self
@@ -772,6 +894,11 @@ impl Config {
                     r.timeout_ms
                 )));
             },
+        };
+
+        // Media.
+        let media = MediaConfig {
+            player: validate_media_player(&raw.media.player)?,
         };
 
         // Zones.
@@ -967,9 +1094,72 @@ impl Config {
                 }
             };
             let step_pct = finite_range(&format!("{path}.step_pct"), ra.step_pct, 0.1, 50.0)?;
+            let action = match ra.action.as_str() {
+                "command" => AxisAction::Command,
+                "media_seek" => AxisAction::MediaSeek,
+                other => {
+                    return Err(ConfigError::new(format!(
+                        "{path}.action: expected \"command\" or \"media_seek\", got {other:?}"
+                    )));
+                }
+            };
+            let on_leave = match ra.on_leave.as_str() {
+                "continue" => AxisOnLeave::Continue,
+                "cancel" => AxisOnLeave::Cancel,
+                "undo" => AxisOnLeave::Undo,
+                other => {
+                    return Err(ConfigError::new(format!(
+                        "{path}.on_leave: expected \"continue\", \"cancel\", or \"undo\", got {other:?}"
+                    )));
+                }
+            };
+            if on_leave == AxisOnLeave::Undo && action != AxisAction::MediaSeek {
+                return Err(ConfigError::new(format!(
+                    "{path}.on_leave: \"undo\" is only valid when action = \"media_seek\""
+                )));
+            }
+            let (command, seek_step_ms) = match action {
+                AxisAction::Command => {
+                    if ra.seek_step_ms.is_some() {
+                        return Err(ConfigError::new(format!(
+                            "{path}.seek_step_ms: only valid when action = \"media_seek\" and mode = \"relative\""
+                        )));
+                    }
+                    let Some(command) = ra.command else {
+                        return Err(ConfigError::new(format!(
+                            "{path}.command: required when action = \"command\""
+                        )));
+                    };
+                    validate_text(&format!("{path}.command"), &command, usize::MAX)?;
+                    (command, None)
+                }
+                AxisAction::MediaSeek => {
+                    if ra.command.is_some() {
+                        return Err(ConfigError::new(format!(
+                            "{path}.command: not allowed when action = \"media_seek\""
+                        )));
+                    }
+                    if mode == AxisMode::Absolute && ra.seek_step_ms.is_some() {
+                        return Err(ConfigError::new(format!(
+                            "{path}.seek_step_ms: only valid in relative mode"
+                        )));
+                    }
+                    let seek_step = if mode == AxisMode::Relative {
+                        let v = ra.seek_step_ms.unwrap_or(5000);
+                        if !(100..=60000).contains(&v) {
+                            return Err(ConfigError::new(format!(
+                                "{path}.seek_step_ms: expected 100..=60000, got {v}"
+                            )));
+                        }
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    (String::new(), seek_step)
+                }
+            };
             let label = ra.label.unwrap_or_else(|| ra.name.clone());
             validate_text(&format!("{path}.label"), &label, 80)?;
-            validate_text(&format!("{path}.command"), &ra.command, usize::MAX)?;
             axes.push(Axis {
                 name: ra.name,
                 zone: ra.zone,
@@ -981,7 +1171,10 @@ impl Config {
                 invert: ra.invert,
                 label,
                 overlay: ra.overlay,
-                command: ra.command,
+                action,
+                on_leave,
+                seek_step_ms,
+                command,
             });
         }
 
@@ -1051,6 +1244,7 @@ impl Config {
         Ok(Config {
             device,
             engine,
+            media,
             zones,
             hud,
             bindings,
@@ -1131,10 +1325,11 @@ mod tests {
         assert_eq!(c.device, DeviceConfig::default());
         assert_eq!(c.engine, EngineConfig::default());
         assert_eq!(c.hud, HudConfig::default());
-        assert_eq!(c.zones.len(), 3);
+        assert_eq!(c.media, MediaConfig::default());
+        assert_eq!(c.zones.len(), 4);
         assert_eq!(c.bindings.len(), 5);
         assert_eq!(c.sequences.len(), 0);
-        assert_eq!(c.axes.len(), 2);
+        assert_eq!(c.axes.len(), 3);
         assert_eq!(c.docks.len(), 1);
         assert_eq!(c.axes[0].name, "brightness");
         assert_eq!(c.axes[0].zone, "left-edge");
@@ -1146,6 +1341,21 @@ mod tests {
         assert_eq!(
             c.axes[1].command,
             "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
+        );
+        let seek = &c.axes[2];
+        assert_eq!(seek.name, "seek");
+        assert_eq!(seek.zone, "bottom-edge");
+        assert_eq!(seek.fingers, 1);
+        assert_eq!(seek.action, AxisAction::MediaSeek);
+        assert_eq!(seek.mode, AxisMode::Absolute);
+        assert_eq!(seek.on_leave, AxisOnLeave::Undo);
+        assert!(seek.overlay);
+        assert!(seek.command.is_empty());
+        assert_eq!(seek.seek_step_ms, None);
+        let bottom = &c.zones["bottom-edge"];
+        assert_eq!(
+            (bottom.x, bottom.y, bottom.w, bottom.h),
+            (0.0, 0.88, 1.0, 0.12)
         );
         let left = &c.zones["left-edge"];
         assert_eq!((left.x, left.y, left.w, left.h), (0.0, 0.12, 0.10, 0.76));
@@ -1569,6 +1779,105 @@ mod tests {
         ];
         for (text, needle) in errs {
             let e = parse_err(&text);
+            assert!(e.contains(needle), "expected {needle:?} in {e:?}");
+        }
+    }
+
+    #[test]
+    fn media_config_and_axis_action_validation() {
+        let z = "bottom = { rect = [0,88,100,12] }";
+        let ok = base(
+            z,
+            "[[axes]]\nname=\"seek\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"relative\"\non_leave=\"undo\"\n",
+        );
+        let c = Config::parse(&ok).unwrap();
+        assert_eq!(c.media.player, "auto");
+        let a = &c.axes[0];
+        assert_eq!(a.action, AxisAction::MediaSeek);
+        assert_eq!(a.on_leave, AxisOnLeave::Undo);
+        assert_eq!(a.seek_step_ms, Some(5000));
+        assert!(a.command.is_empty());
+        let round = c.validate_roundtrip().unwrap();
+        assert_eq!(round.axes[0], *a);
+        assert_eq!(round.media, c.media);
+
+        let explicit = base(
+            z,
+            "[media]\nplayer=\"org.mpris.MediaPlayer2.vlc\"\n[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"relative\"\nseek_step_ms=250\n",
+        );
+        let c = Config::parse(&explicit).unwrap();
+        assert_eq!(c.media.player, "org.mpris.MediaPlayer2.vlc");
+        assert_eq!(c.axes[0].seek_step_ms, Some(250));
+
+        let cmd_ok = base(
+            z,
+            "[[axes]]\nname=\"v\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\non_leave=\"cancel\"\ncommand=\"true\"\n",
+        );
+        let c = Config::parse(&cmd_ok).unwrap();
+        assert_eq!(c.axes[0].action, AxisAction::Command);
+        assert_eq!(c.axes[0].on_leave, AxisOnLeave::Cancel);
+        assert_eq!(c.axes[0].seek_step_ms, None);
+
+        let errs = [
+            (base(z, "[media]\nplayer=\"vlc\"\n"), "media.player"),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\naction=\"bogus\"\n",
+                ),
+                "axes[0].action",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"absolute\"\ncommand=\"true\"\n",
+                ),
+                "not allowed",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"absolute\"\nseek_step_ms=500\n",
+                ),
+                "seek_step_ms",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"relative\"\nseek_step_ms=50\n",
+                ),
+                "seek_step_ms",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\naction=\"media_seek\"\nmode=\"relative\"\nseek_step_ms=60001\n",
+                ),
+                "seek_step_ms",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\ncommand=\"true\"\nseek_step_ms=500\n",
+                ),
+                "seek_step_ms",
+            ),
+            (
+                base(
+                    z,
+                    "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\non_leave=\"undo\"\ncommand=\"true\"\n",
+                ),
+                "undo",
+            ),
+        ];
+        // Missing command for a command axis is rejected; media without command is fine.
+        let missing =
+            "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\n";
+        assert!(parse_err(&base(z, missing)).contains("command"));
+        let media_no_cmd = "[[axes]]\nname=\"s\"\nzone=\"bottom\"\naxis=\"x\"\nfingers=1\nmode=\"absolute\"\naction=\"media_seek\"\n";
+        assert!(Config::parse(&base(z, media_no_cmd)).is_ok());
+        for (text, needle) in &errs {
+            let e = parse_err(text);
             assert!(e.contains(needle), "expected {needle:?} in {e:?}");
         }
     }

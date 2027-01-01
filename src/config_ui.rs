@@ -23,7 +23,10 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
-use crate::config::{Axis, AxisKind, AxisMode, Binding, Config, Dock, DockItem, Sequence, Trigger};
+use crate::config::{
+    Axis, AxisAction, AxisKind, AxisMode, AxisOnLeave, Binding, Config, Dock, DockItem, Sequence,
+    Trigger,
+};
 use crate::gesture::{Direction, GateConstraint, Gesture, GestureKind, PinchMotion, parse_gesture};
 use crate::gl::egl::EglContext;
 use crate::hud::painter::{EguiPainter, parse_hex_color};
@@ -2559,6 +2562,24 @@ fn sync_axis_label(
 
 fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     panel_heading(ui, Page::Axes.label(), Page::Axes.description());
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            field_label(ui, "Media player");
+            ui.add(
+                egui::TextEdit::singleline(&mut state.draft.media.player)
+                    .desired_width(280.0)
+                    .hint_text("auto or org.mpris.MediaPlayer2.<name>"),
+            );
+        });
+        ui.label(
+            RichText::new(
+                "Used by Media seek axes. auto prefers a playing seekable player, then the most recently active paused one. mpv needs the mpv-mpris plugin.",
+            )
+            .size(11.5)
+            .color(COL_SUBTEXT),
+        );
+    });
+    ui.add_space(6.0);
     let zones = zone_options(&state.draft.zones);
     let add_clicked = ui
         .horizontal(|ui| {
@@ -2618,6 +2639,38 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                 });
             });
             ui.horizontal(|ui| {
+                field_label(ui, "Action");
+                egui::ComboBox::from_id_salt(format!("axis-{i}-action"))
+                    .selected_text(match a.action {
+                        AxisAction::Command => "Shell command",
+                        AxisAction::MediaSeek => "Media seek",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut a.action, AxisAction::Command, "Shell command");
+                        ui.selectable_value(&mut a.action, AxisAction::MediaSeek, "Media seek");
+                    });
+                if a.action == AxisAction::Command {
+                    a.seek_step_ms = None;
+                    if a.on_leave == AxisOnLeave::Undo {
+                        a.on_leave = AxisOnLeave::Continue;
+                    }
+                } else if a.mode == AxisMode::Relative {
+                    a.seek_step_ms.get_or_insert(5000);
+                } else {
+                    a.seek_step_ms = None;
+                }
+                field_label(ui, "Leave zone");
+                egui::ComboBox::from_id_salt(format!("axis-{i}-on-leave"))
+                    .selected_text(a.on_leave.as_str())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut a.on_leave, AxisOnLeave::Continue, "continue");
+                        ui.selectable_value(&mut a.on_leave, AxisOnLeave::Cancel, "cancel");
+                        if a.action == AxisAction::MediaSeek {
+                            ui.selectable_value(&mut a.on_leave, AxisOnLeave::Undo, "undo");
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
                 field_label(ui, "Axis");
                 egui::ComboBox::from_id_salt(format!("axis-{i}-axis"))
                     .selected_text(a.axis.as_str())
@@ -2632,6 +2685,25 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                         ui.selectable_value(&mut a.mode, AxisMode::Absolute, "absolute");
                         ui.selectable_value(&mut a.mode, AxisMode::Relative, "relative");
                     });
+                if a.action == AxisAction::MediaSeek {
+                    if a.mode == AxisMode::Relative {
+                        field_label(ui, "Seek step");
+                        let mut ms = a.seek_step_ms.unwrap_or(5000);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut ms)
+                                    .range(100..=60000)
+                                    .speed(100)
+                                    .suffix(" ms"),
+                            )
+                            .changed()
+                        {
+                            a.seek_step_ms = Some(ms);
+                        }
+                    } else {
+                        a.seek_step_ms = None;
+                    }
+                }
                 field_label(ui, "Fingers");
                 ui.add(egui::DragValue::new(&mut a.fingers).range(1..=5));
                 field_label(ui, "Hold");
@@ -2658,7 +2730,17 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
             if let Some(label) = sync_axis_label(&old_name, &a.name, &a.label, &generic_label) {
                 a.label = label;
             }
-            command_row(ui, &mut a.command);
+            if a.action == AxisAction::MediaSeek {
+                ui.label(
+                    RichText::new(
+                        "Native MPRIS2 seek: absolute maps finger position to the timeline; relative moves by Seek step per accumulated step. No shell command is run.",
+                    )
+                    .size(11.5)
+                    .color(COL_SUBTEXT),
+                );
+            } else {
+                command_row(ui, &mut a.command);
+            }
         });
     }
     if let Some(i) = remove {
@@ -2678,6 +2760,9 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
             invert: false,
             label: name,
             overlay: true,
+            action: crate::config::AxisAction::Command,
+            on_leave: crate::config::AxisOnLeave::Continue,
+            seek_step_ms: None,
             command: "true".into(),
         });
         let idx = state.draft.axes.len() - 1;
@@ -3606,6 +3691,9 @@ mod tests {
             invert: false,
             label: "A".into(),
             overlay: false,
+            action: crate::config::AxisAction::Command,
+            on_leave: crate::config::AxisOnLeave::Continue,
+            seek_step_ms: None,
             command: "true".into(),
         });
         cfg.sequences.push(Sequence {
