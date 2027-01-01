@@ -9,6 +9,7 @@ pub mod x11;
 use std::collections::BTreeMap;
 use std::os::fd::RawFd;
 
+use egui::text::LayoutJob;
 use egui::{
     Align2, Color32, Context, FontId, FullOutput, Id, LayerId, Order, Pos2, RawInput, Rect, Stroke,
     Vec2,
@@ -469,24 +470,33 @@ fn paint_media(
         format_media_time(preview_us),
         format_media_time(duration_us)
     );
-    let top_y = padding + theme.font_size as f32 * 0.55;
     let row = Rect::from_min_max(
         Pos2::new(padding, padding * 0.4),
         Pos2::new(w - padding, padding * 0.4 + theme.font_size as f32 + 6.0),
     );
     let p = painter.with_clip_rect(row);
-    p.text(
-        Pos2::new(row.min.x, top_y),
-        Align2::LEFT_CENTER,
-        title,
-        font.clone(),
+    // Reserve the time column first; elide the title into the remaining width so
+    // long media names can never overlap the duration/time readout.
+    let time_galley = p.layout_no_wrap(time, font.clone(), text);
+    let gap = 10.0f32;
+    let title_w = (row.width() - time_galley.size().x - gap).max(0.0);
+    let mut job = LayoutJob::simple_singleline(title.to_string(), font, text);
+    job.wrap.max_width = title_w;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let title_galley = p.layout_job(job);
+    p.galley(
+        Pos2::new(row.min.x, row.center().y - title_galley.size().y / 2.0),
+        title_galley,
         text,
     );
-    p.text(
-        Pos2::new(row.max.x, top_y),
-        Align2::RIGHT_CENTER,
-        time,
-        font,
+    p.galley(
+        Pos2::new(
+            row.max.x - time_galley.size().x,
+            row.center().y - time_galley.size().y / 2.0,
+        ),
+        time_galley,
         text,
     );
     let track_h = 10.0f32.min((h - row.height() - padding).max(6.0));

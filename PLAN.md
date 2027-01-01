@@ -1365,7 +1365,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 - **Media seek popup** (for `action = "media_seek"` with `overlay = true`): the same
   shared top-centre slot shows a two-line media card using theme colours and a timeline
   fill: top line shows the track title (falling back to the axis label) left-aligned and
-  `preview / total` right-aligned in `m:ss` (or `h:mm:ss` for durations ≥ 1 h); below is
+  `preview / total` right-aligned in `m:ss` (or `h:mm:ss` for durations ≥ 1 h); the time
+  column is measured first and a too-long title is single-line elided with `…` into the
+  remaining width (never overlapping the time); below is
   the track with fill `preview / duration`. The preview follows the scrub target
   immediately even while D-Bus seeks are throttled. It hides on release/cancel/leave.
   The existing single-line percentage popup is unchanged for command axes.

@@ -168,7 +168,7 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
 
     // Media seek popup: two-line timeline card at the same top-centre slot.
     hud.set_media_popup(Some(MediaPopupData {
-        title: "Test Video".into(),
+        title: "A very long media title that must elide before the time readout".into(),
         preview_us: 30_000_000,
         duration_us: 120_000_000,
     }));
@@ -182,7 +182,7 @@ fn hud_tight_windows_lifecycle_dock_axis_padmap_and_pixels() {
         "media popup should paint title/time/timeline"
     );
     hud.set_media_popup(Some(MediaPopupData {
-        title: "Test Video".into(),
+        title: "A very long media title that must elide before the time readout".into(),
         preview_us: 90_000_000,
         duration_us: 120_000_000,
     }));
