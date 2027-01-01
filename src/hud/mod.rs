@@ -360,20 +360,18 @@ fn paint_dock(
     let accent = parse_hex_color(&theme.accent);
     let accent_text = parse_hex_color(&theme.accent_text);
     let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(bar_w, bar_h));
-    let r = (theme.corner_radius as f32).min(bar.height() / 2.0);
-    // Outer window corners are left square; the compositor rounds the whole window.
+    // Square UIs throughout; any outer window rounding is the compositor's alone.
     painter.rect_filled(bar, 0.0, bg);
     painter.rect_stroke(bar, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
     let gap = theme.item_gap as f32;
     let (_, item_w) = dock_metrics(bar_w, theme, items.len());
     let inner_h = (bar.height() - 2.0 * padding).max(8.0);
-    let item_r = (r - padding * 0.5).max(0.0);
     for (i, label) in items.iter().enumerate() {
         let x = padding + i as f32 * (item_w + gap);
         let rect = Rect::from_min_size(Pos2::new(x, padding), Vec2::new(item_w, inner_h));
         let sel = i == selected;
-        painter.rect_filled(rect, item_r, if sel { accent } else { surface });
+        painter.rect_filled(rect, 0.0, if sel { accent } else { surface });
         let p = painter.with_clip_rect(rect.shrink2(Vec2::new(2.0, 0.0)));
         p.text(
             rect.center(),
@@ -402,12 +400,11 @@ fn paint_axis(
     let accent = parse_hex_color(&theme.accent);
     let accent_text = parse_hex_color(&theme.accent_text);
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
-    let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
     painter.rect_filled(rect, 0.0, bg);
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
     let track = rect.shrink2(Vec2::new(padding, padding));
-    let tr = (r - padding).max(2.0);
+    let tr = 0.0;
     painter.rect_filled(track, tr, surface);
     painter.rect_stroke(track, tr, Stroke::new(1.0_f32, border));
     let frac = (value as f32).clamp(0.0, 1.0);
@@ -463,7 +460,6 @@ fn paint_media(
     let text = parse_hex_color(&theme.text);
     let accent = parse_hex_color(&theme.accent);
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
-    let r = (theme.corner_radius as f32).min(rect.height() / 2.0);
     painter.rect_filled(rect, 0.0, bg);
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, border));
     let padding = theme.padding as f32;
@@ -498,7 +494,7 @@ fn paint_media(
         Pos2::new(padding, h - padding - track_h),
         Pos2::new(w - padding, h - padding),
     );
-    let tr = (track_h / 2.0).min(r.max(2.0));
+    let tr = 0.0;
     painter.rect_filled(track, tr, surface);
     painter.rect_stroke(track, tr, Stroke::new(1.0_f32, border));
     let frac = if duration_us > 0 {
@@ -538,8 +534,8 @@ fn paint_pad_map(ctx: &Context, theme: &HudConfig, data: &PadMapData, layout: &P
         text,
     );
     let pad_rect = layout.pad;
-    painter.rect_filled(pad_rect, 5.0, surface);
-    painter.rect_stroke(pad_rect, 5.0, Stroke::new(1.0_f32, border));
+    painter.rect_filled(pad_rect, 0.0, surface);
+    painter.rect_stroke(pad_rect, 0.0, Stroke::new(1.0_f32, border));
     for zone in data.zones.values() {
         let rect = Rect::from_min_max(
             Pos2::new(
@@ -552,8 +548,8 @@ fn paint_pad_map(ctx: &Context, theme: &HudConfig, data: &PadMapData, layout: &P
             ),
         );
         let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 60);
-        painter.rect_filled(rect, 2.0, fill);
-        painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, accent));
+        painter.rect_filled(rect, 0.0, fill);
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, accent));
         if rect.width() >= 24.0 && rect.height() >= 12.0 {
             let p = painter.with_clip_rect(rect);
             p.text(

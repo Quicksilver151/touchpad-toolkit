@@ -126,16 +126,17 @@ templates ready to enable.
 All gesture, combination, and overlay logic is deterministic and pad-driven. Each HUD
 widget is drawn in its own tightly sized window (one click-through top-centre popup and
 one draggable pad-map card), so compositor blur and shadows only cover the visible widget
-instead of a full-screen strip. HUD windows paint square full-bleed backgrounds and leave
-outer corner rounding to the compositor (picom `corner-radius`); the toolkit does not
-paint its own rounded outer corners. The toolkit observes the touchpad alongside your
-existing desktop stack; it does not replace libinput, the window manager, or your cursor.
+instead of a full-screen strip. All toolkit UI is square — HUD windows/inner bars, settings
+cards/buttons/toggles, tray menu and icon — and HUD windows paint full-bleed backgrounds;
+only the compositor may round outer HUD window corners. The toolkit observes the touchpad
+alongside your existing desktop stack; it does not replace libinput, the window manager,
+or your cursor.
 
 ## Requirements
 
-- Linux with X11 and a compositor (picom on the reference desktop) for rounded/translucent
-  HUD overlays. The toolkit paints square full-bleed HUD windows and lets the compositor
-  round them; without a compositor the HUD is still usable with square corners.
+- Linux with X11 and a compositor (picom on the reference desktop) for optional
+  compositor-rounded/translucent HUD overlays. The toolkit itself renders all UI square;
+  without a compositor the HUD is still usable with square corners.
   `run --headless` needs no X11.
 - A protocol-B multitouch touchpad (Linux evdev multitouch with slots and tracking IDs)
   readable by your user — normally via the `input` group or a udev ACL.
@@ -244,7 +245,7 @@ padding = 10.0
 margin_top = 16.0
 pad_map_x = 1.0          # pad-map card position 0..1 within 20 px inset (1,0 = top-right)
 pad_map_y = 0.0
-corner_radius = 12.0
+corner_radius = 0.0     # legacy, ignored; all toolkit UI is square
 font_size = 15.0
 background = "#1e1e2e"   # Catppuccin Mocha palette with lavender accent
 surface = "#313244"

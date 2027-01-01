@@ -43,7 +43,7 @@ impl Tray {
     }
 }
 
-/// Deterministic 32x32 RGBA touchpad glyph: rounded slate pad with lavender accent dots.
+/// Deterministic 32x32 RGBA touchpad glyph: square slate pad with lavender accent dots.
 pub fn tray_icon_rgba() -> Vec<u8> {
     const W: usize = ICON_SIZE as usize;
     const H: usize = ICON_SIZE as usize;
@@ -57,10 +57,6 @@ pub fn tray_icon_rgba() -> Vec<u8> {
     for y in 7..25 {
         for x in 3..29 {
             let edge = y == 7 || y == 24 || x == 3 || x == 28;
-            let corner = (y == 7 || y == 24) && (x == 3 || x == 28);
-            if corner {
-                continue;
-            }
             if edge {
                 put(x, y, [0xb4, 0xbe, 0xfe], 220);
             } else {

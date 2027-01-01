@@ -312,8 +312,8 @@ fn ui_style() -> egui::Style {
     visuals.override_text_color = None;
     visuals.window_fill = COL_BASE;
     visuals.window_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
-    visuals.window_rounding = 8.0.into();
-    visuals.menu_rounding = 8.0.into();
+    visuals.window_rounding = 0.0.into();
+    visuals.menu_rounding = 0.0.into();
     visuals.panel_fill = COL_BASE;
     visuals.extreme_bg_color = COL_CRUST;
     visuals.faint_bg_color = COL_CARD;
@@ -327,27 +327,27 @@ fn ui_style() -> egui::Style {
     visuals.widgets.noninteractive.weak_bg_fill = COL_BASE;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
-    visuals.widgets.noninteractive.rounding = 6.0.into();
+    visuals.widgets.noninteractive.rounding = 0.0.into();
     visuals.widgets.inactive.bg_fill = COL_SURFACE0;
     visuals.widgets.inactive.weak_bg_fill = COL_SURFACE0;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_SURFACE1);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
-    visuals.widgets.inactive.rounding = 6.0.into();
+    visuals.widgets.inactive.rounding = 0.0.into();
     visuals.widgets.hovered.bg_fill = COL_SURFACE1;
     visuals.widgets.hovered.weak_bg_fill = COL_SURFACE1;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
-    visuals.widgets.hovered.rounding = 6.0.into();
+    visuals.widgets.hovered.rounding = 0.0.into();
     visuals.widgets.active.bg_fill = COL_ACCENT;
     visuals.widgets.active.weak_bg_fill = COL_ACCENT;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT_HOVER);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, COL_CRUST);
-    visuals.widgets.active.rounding = 6.0.into();
+    visuals.widgets.active.rounding = 0.0.into();
     visuals.widgets.open.bg_fill = COL_SURFACE1;
     visuals.widgets.open.weak_bg_fill = COL_SURFACE1;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, COL_ACCENT);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, COL_TEXT);
-    visuals.widgets.open.rounding = 6.0.into();
+    visuals.widgets.open.rounding = 0.0.into();
     style.visuals = visuals;
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(10.0, 4.0);
@@ -1435,7 +1435,7 @@ fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::none()
         .fill(COL_CARD)
         .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
-        .rounding(10.0)
+        .rounding(0.0)
         .inner_margin(Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_min_width((outer - 28.0).max(120.0));
@@ -1580,13 +1580,13 @@ fn paint_button(
         };
         let painter = ui.painter();
         if fill != Color32::TRANSPARENT {
-            painter.rect_filled(rect, 8.0, fill);
+            painter.rect_filled(rect, 0.0, fill);
         }
         if stroke != Stroke::NONE {
-            painter.rect_stroke(rect, 8.0, stroke);
+            painter.rect_stroke(rect, 0.0, stroke);
         }
         if response.has_focus() {
-            painter.rect_stroke(rect.expand(2.0), 10.0, Stroke::new(1.5_f32, COL_ACCENT));
+            painter.rect_stroke(rect.expand(2.0), 0.0, Stroke::new(1.5_f32, COL_ACCENT));
         }
         painter.text(rect.center(), Align2::CENTER_CENTER, label, font, text);
     }
@@ -1645,16 +1645,21 @@ fn toggle_switch(ui: &mut Ui, name: Option<&str>, checked: &mut bool) -> Respons
             COL_TEXT
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, 11.0, track);
-        painter.rect_stroke(rect, 11.0, stroke);
+        painter.rect_filled(rect, 0.0, track);
+        painter.rect_stroke(rect, 0.0, stroke);
+        let knob_size = 14.0;
         let knob_x = if *checked {
-            rect.right() - 11.0
+            rect.right() - 4.0 - knob_size
         } else {
-            rect.left() + 11.0
+            rect.left() + 4.0
         };
-        painter.circle_filled(Pos2::new(knob_x, rect.center().y), 7.5, knob);
+        let knob_rect = Rect::from_min_size(
+            Pos2::new(knob_x, rect.center().y - knob_size / 2.0),
+            Vec2::splat(knob_size),
+        );
+        painter.rect_filled(knob_rect, 0.0, knob);
         if response.has_focus() {
-            painter.rect_stroke(rect.expand(2.0), 13.0, Stroke::new(1.5_f32, COL_ACCENT));
+            painter.rect_stroke(rect.expand(2.0), 0.0, Stroke::new(1.5_f32, COL_ACCENT));
         }
     }
     if let Some(n) = name {
@@ -1937,8 +1942,8 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
     let h = (w * aspect).clamp(120.0, 220.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 8.0, COL_MANTLE);
-    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, COL_SURFACE1));
+    painter.rect_filled(rect, 0.0, COL_MANTLE);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, COL_SURFACE1));
     let names: Vec<String> = state.draft.zones.keys().cloned().collect();
     let mut select: Option<String> = None;
     for name in &names {
@@ -1957,10 +1962,10 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
         );
         let active = state.active_zone.as_deref() == Some(name.as_str());
         let fill = if active { COL_ACCENT } else { COL_ZONE_IDLE };
-        painter.rect_filled(zr, 4.0, fill);
+        painter.rect_filled(zr, 0.0, fill);
         painter.rect_stroke(
             zr,
-            4.0,
+            0.0,
             Stroke::new(
                 if active { 2.0_f32 } else { 1.0_f32 },
                 if active { COL_CRUST } else { COL_ACCENT },
@@ -1994,7 +1999,7 @@ fn zone_preview(ui: &mut egui::Ui, state: &mut UiState) {
             Pos2::new(zr.max.x - 9.0, zr.max.y - 9.0),
             Vec2::new(9.0, 9.0),
         );
-        painter.rect_filled(handle, 2.0, if active { COL_CRUST } else { COL_ACCENT });
+        painter.rect_filled(handle, 0.0, if active { COL_CRUST } else { COL_ACCENT });
         let hr = ui.interact(
             handle,
             ui.id().with(("zone-handle", name)),
@@ -2466,7 +2471,7 @@ fn page_sequences(ui: &mut egui::Ui, state: &mut UiState) {
                 egui::Frame::none()
                     .fill(COL_MANTLE)
                     .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
-                    .rounding(8.0)
+                    .rounding(0.0)
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -2843,7 +2848,7 @@ fn page_docks(ui: &mut egui::Ui, state: &mut UiState) {
                 egui::Frame::none()
                     .fill(COL_MANTLE)
                     .stroke(Stroke::new(1.0_f32, COL_SURFACE1))
-                    .rounding(8.0)
+                    .rounding(0.0)
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -2955,15 +2960,15 @@ fn pad_map_placement_preview(ui: &mut Ui, hud: &mut crate::config::HudConfig) {
         }
     }
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 10.0, COL_MANTLE);
-    painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, COL_SURFACE1));
+    painter.rect_filled(rect, 0.0, COL_MANTLE);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, COL_SURFACE1));
     let cx = rect.min.x + margin + hud.pad_map_x as f32 * tx;
     let cy = rect.min.y + margin + hud.pad_map_y as f32 * ty;
     let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
-    painter.rect_filled(card_rect, 7.0, COL_CARD);
+    painter.rect_filled(card_rect, 0.0, COL_CARD);
     painter.rect_stroke(
         card_rect,
-        7.0,
+        0.0,
         Stroke::new(
             if response.hovered() { 1.5_f32 } else { 1.0_f32 },
             COL_ACCENT,
@@ -2980,9 +2985,13 @@ fn pad_map_placement_preview(ui: &mut Ui, hud: &mut crate::config::HudConfig) {
         Pos2::new(card_rect.min.x + 8.0, card_rect.min.y + 22.0),
         Pos2::new(card_rect.max.x - 8.0, card_rect.max.y - 8.0),
     );
-    painter.rect_filled(pad_rect, 4.0, COL_SURFACE0);
-    painter.rect_stroke(pad_rect, 4.0, Stroke::new(1.0_f32, COL_SURFACE1));
-    painter.circle_filled(pad_rect.center(), 3.0, COL_ACCENT);
+    painter.rect_filled(pad_rect, 0.0, COL_SURFACE0);
+    painter.rect_stroke(pad_rect, 0.0, Stroke::new(1.0_f32, COL_SURFACE1));
+    painter.rect_filled(
+        Rect::from_center_size(pad_rect.center(), Vec2::splat(6.0)),
+        0.0,
+        COL_ACCENT,
+    );
 }
 
 fn page_theme(ui: &mut egui::Ui, state: &mut UiState) {
@@ -3031,15 +3040,6 @@ fn page_theme(ui: &mut egui::Ui, state: &mut UiState) {
                 [150.0, 28.0],
                 egui::DragValue::new(&mut h.margin_top)
                     .range(0.0..=400.0)
-                    .speed(1.0)
-                    .suffix(" px"),
-            );
-        });
-        setting_row(ui, "Corner radius", |ui| {
-            ui.add_sized(
-                [150.0, 28.0],
-                egui::DragValue::new(&mut h.corner_radius)
-                    .range(0.0..=64.0)
                     .speed(1.0)
                     .suffix(" px"),
             );
@@ -3115,8 +3115,8 @@ fn page_theme(ui: &mut egui::Ui, state: &mut UiState) {
                 let c = parse_hex_color(value);
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 26.0), Sense::hover());
                 let painter = ui.painter_at(r);
-                painter.rect_filled(r, 6.0, c);
-                painter.rect_stroke(r, 6.0, Stroke::new(1.0_f32, COL_SURFACE1));
+                painter.rect_filled(r, 0.0, c);
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, COL_SURFACE1));
                 let _ = resp.on_hover_text(format!("{name}: {value}"));
             }
         });
@@ -3227,14 +3227,14 @@ fn nav_button(ui: &mut Ui, page: Page, selected: bool, name: &str) -> Response {
         };
         let painter = ui.painter();
         if fill != Color32::TRANSPARENT {
-            painter.rect_filled(rect, 8.0, fill);
+            painter.rect_filled(rect, 0.0, fill);
         }
         if selected {
             let bar = Rect::from_min_size(
                 Pos2::new(rect.left(), rect.top() + 8.0),
                 Vec2::new(3.0, rect.height() - 16.0),
             );
-            painter.rect_filled(bar, 1.5, COL_ACCENT);
+            painter.rect_filled(bar, 0.0, COL_ACCENT);
         }
         let color = if selected || response.hovered() {
             COL_TEXT
@@ -3286,7 +3286,11 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
                     COL_GREEN
                 };
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 4.0, pill_color);
+                ui.painter().rect_filled(
+                    Rect::from_center_size(dot_rect.center(), Vec2::splat(8.0)),
+                    0.0,
+                    pill_color,
+                );
                 let pill = if dirty {
                     "Unsaved changes"
                 } else if apply_enabled {
@@ -3617,6 +3621,18 @@ mod tests {
         assert_eq!(style.visuals.selection.bg_fill, COL_ACCENT);
         assert_eq!(COL_ACCENT.to_array(), [0xb4, 0xbe, 0xfe, 0xff]);
         assert_eq!(style.spacing.combo_width, 120.0);
+        // All toolkit UI corners are square.
+        assert_eq!(style.visuals.window_rounding, egui::Rounding::ZERO);
+        assert_eq!(style.visuals.menu_rounding, egui::Rounding::ZERO);
+        for w in [
+            &style.visuals.widgets.noninteractive,
+            &style.visuals.widgets.inactive,
+            &style.visuals.widgets.hovered,
+            &style.visuals.widgets.active,
+            &style.visuals.widgets.open,
+        ] {
+            assert_eq!(w.rounding, egui::Rounding::ZERO);
+        }
     }
 
     #[test]

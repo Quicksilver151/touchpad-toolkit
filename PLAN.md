@@ -206,11 +206,11 @@ and license notice must be retained in `src/tray_font.rs` and noted in README.
 - Real touchpad observed on this machine: `ASUP1411:00 093A:200B Touchpad`
   (`/dev/input/event13`, I²C HID, absolute multitouch with slots). Its printed numpad
   overlay is always visible; only the dot beside the calculator icon is an LED.
-- HUD outer window corners are square and painted edge-to-edge; the compositor (picom on
-  the reference desktop) rounds the outer window and supplies transparency/blur/shadows
-  according to its rules. The toolkit does not draw rounded outer window corners itself
-  (picom `corner-radius` must not be combined with a second alpha corner mask). Without
-  a compositor the daemon and tray still work with square HUD corners; this is
+- All toolkit UI (HUD outer windows and inner bars/tracks/items, settings cards/buttons/
+  toggles, tray menu, tray icon) is square; the toolkit draws no rounded corners. HUD
+  outer windows are painted edge-to-edge and the compositor (picom on the reference
+  desktop) may round them and supply transparency/blur/shadows according to its rules.
+  Without a compositor the daemon and tray still work with square corners; this is
   documented, not treated as a crash.
 - The dev environment has `/dev/uinput` available for opt-in synthetic touchpad tests;
   real hardware access is required for final gesture QA.
@@ -607,7 +607,7 @@ item_height = 44.0
 item_gap = 8.0
 padding = 10.0
 margin_top = 16.0
-corner_radius = 12.0
+corner_radius = 0.0   # legacy, ignored; all UI is square
 font_size = 15.0
 background = "#1e1e2e"
 surface = "#313244"
@@ -678,7 +678,7 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | `engine.timeout_ms` | `0..=60000` (0 disables the non-hold timeout) |
 | collection bounds | at most 64 zones, 256 bindings, 32 sequences, 16 axes, 16 docks; each dock has `1..=12` items; each sequence has `2..=6` steps |
 | zone names | `[A-Za-z0-9_-]+`; each zone is a table with exactly `rect = [x, y, w, h]` in percent; all finite, `0 ≤ x,y ≤ 100`, `w > 0`, `h > 0`, `x + w ≤ 100`, `y + h ≤ 100` |
-| `hud` geometry | finite: `item_width 48..=400`, `item_height 24..=120`, `item_gap 0..=64`, `padding 0..=64`, `margin_top 0..=400`, `corner_radius 0..=64`, `font_size 9..=48` |
+| `hud` geometry | finite: `item_width 48..=400`, `item_height 24..=120`, `item_gap 0..=64`, `padding 0..=64`, `margin_top 0..=400`, `corner_radius 0..=64` (legacy accepted but ignored; all UI is square), `font_size 9..=48` |
 | `hud` pad-map placement | finite: `pad_map_x 0..=1`, `pad_map_y 0..=1` normalized within the primary monitor's 20px-inset travel area (default `1.0`, `0.0` = top-right) |
 | `hud` colours | strict `#rrggbb` (case-insensitive hex digits), stored normalized lowercase |
 | binding `name` | optional; if present non-empty, `≤ 80` chars, unique among bindings; auto-labelled `binding-N` when omitted |
@@ -1304,10 +1304,10 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   shader/program/texture namespace (or vice versa). A private-Xvfb regression exercises
   Save & Apply with the pad map visible and proves the settings window still repaints.
   HUD outer backgrounds fill their tight window rectangles edge-to-edge with square
-  corners (opaque `background`/1 px `border`); the compositor is responsible for
-  rounding the outer window. Inner widgets (dock items, axis tracks/fills, pad regions)
-  still use `corner_radius` styling. No transparent alpha padding is painted around the
-  outer window corners. `[hud]` geometry values are logical pixels at 1× (the reference
+  corners (opaque `background`/1 px `border`); any outer rounding is solely the
+  compositor's. All inner widgets (dock items, axis/media tracks and fills, pad regions)
+  are also square (`corner_radius` is accepted only for config compatibility and ignored).
+  No transparent alpha padding is painted around the outer window corners. `[hud]` geometry values are logical pixels at 1× (the reference
   Xvfb tests use 96 dpi; HiDPI scale factors are not guaranteed in the MVP).
 - On a real GPU, software GL (llvmpipe) is rejected for the HUD unless
   `TOUCHPAD_TOOLKIT_ALLOW_SOFTWARE_GL=1` is set; that opt-in exists only for private
@@ -1329,9 +1329,9 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   so each item's on-screen segment still matches its pad-x segment).
 - Bar background `background`, 1 px border `border`, item fill `surface` for unselected
   items and `accent` for the selected item, labels centered with `font_size` in `text`
-  (unselected) or `accent_text` (selected). Inner item fills use `corner_radius` (clamped
-  automatically to half the smaller dimension); the outer bar stays square. Labels are single-line and clipped to
-  their item; no icons, tooltips, hover, animation, or per-item colors in the MVP.
+  (unselected) or `accent_text` (selected). Item fills and the outer bar are square. Labels
+  are single-line and clipped to their item; no icons, tooltips, hover, animation, or
+  per-item colors in the MVP.
 - The selected segment follows the engine selection index in real time as the pad
   centroid moves. The HUD maps exactly: dock item `i` occupies the same left-to-right
   fraction `[i/N, (i+1)/N)` of the bar as of the pad x-axis. The bar appears with the
@@ -1349,8 +1349,7 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 - Layout: a horizontal square full-bleed bar centred at top, `3*item_width + 2*item_gap`
   wide (default 412 px), clamped to the monitor width minus horizontal margins,
   `item_height` tall with `padding` using the `[hud]` theme; the compositor rounds the
-  outer window. Inside, an inner track (`surface`, 1 px `border`, rounded by
-  `corner_radius`-derived radius) spans the inner width; a rounded fill in `accent` covers the
+  outer window. Inside, a square inner track (`surface`, 1 px `border`) spans the inner width; a square fill in `accent` covers the
   left fraction `value` (clamped 0..1; relative axes use the current effective position,
   absolute axes the last emitted bucket value). The label (`axis.label`, default the axis
   name) is left-aligned and the integer percentage (`round(value_pct)%`) right-aligned in
@@ -1446,16 +1445,16 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   surface1 `#45475a`, overlay `#6c7086`, text `#cdd6f4`, subtext `#a6adc8`, accent /
   lavender `#b4befe` (primary accent; hover tint `#c6cff5`), green `#a6e3a1`, yellow
   `#f9e2af`, red `#f38ba8`, crust `#11111b`. Body ~13.5px, headings 21–22px, helper/section labels 11.5–12px,
-  monospace only for commands/TOML/hex; interactive controls ~28–30px high with 6–8px
-  rounding and visible hover/active/disabled/focus states.
+  monospace only for commands/TOML/hex; interactive controls ~28–30px high with square
+  corners (all egui/custom rounding zero) and visible hover/active/disabled/focus states.
   - **Sidebar (~184px, mantle background):** brand `Touchpad` / `Toolkit` (accent second
-    line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active rounded
-    surface0 pill + 3px accent left bar, muted text, hover highlight. Top group: Device &
+    line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active square
+    surface0 highlight + 3px accent left bar, muted text, hover highlight. Top group: Device &
     Pad, Engine, Bindings, Sequences, Axes, Docks, HUD Theme. **Raw TOML** is pinned at the
     bottom with a quiet config-file caption (full path on hover).
   - **Content pane (base background, 22×18px margins):** active page only, in a per-page
-    scroll area; page title + short muted description + divider, then rounded cards
-    (`#24273a`, 1px surface1 border, 10px radius, 14px padding) with uppercase muted
+    scroll area; page title + short muted description + divider, then square cards
+    (`#24273a`, 1px surface1 border, 14px padding) with uppercase muted
     section headings. Collection pages (Bindings/Sequences/Axes/Docks) use one card per
     item with a strong title, subtle row delete action, and the page's add button in the
     header toolbar; Engine/Theme group related settings into cards; Device & Pad shows the
@@ -1467,7 +1466,7 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     with text+color. Right: custom-painted buttons in priority order **Save & Apply**
     (primary accent, lavender border/hover), **Apply** (secondary), **Close** (ghost),
     **Reload from file**, **Reset defaults** (subtle), and a custom **Auto save** toggle
-    switch (off by default, session-local). Dirty Reset/Reload/Close (button or WM close)
+    switch (off by default, session-local; square track/knob). Dirty Reset/Reload/Close (button or WM close)
     replace the action row with an inline confirmation (`Keep editing` / destructive
     confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
   - **Contrast rule:** text/glyphs placed on accent/lavender fills (primary buttons,
@@ -1530,7 +1529,7 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     be rewritten when switching between absolute and relative.
   - **Docks** — list of `[[docks]]` with name, zone, fingers, hold_ms, and ordered item
     label/command rows (1–12).
-  - **HUD Theme** — all `[hud]` geometry fields, a draggable monitor preview plus percent
+  - **HUD Theme** — all active `[hud]` geometry fields (legacy ignored `corner_radius` hidden), a draggable monitor preview plus percent
     fields for `pad_map_x`/`pad_map_y`, colour swatches/pickers, and live hex validation
     for every colour; defaults use Catppuccin Mocha with lavender accent `#b4befe`.
   - **Advanced / Raw TOML** — read-only view of the effective canonical TOML and an

@@ -1,27 +1,15 @@
-# Touchpad Toolkit — default configuration
-#
-# This tracked file is the source template for the generated user config at
-# $XDG_CONFIG_HOME/touchpad-toolkit/config.toml (normally ~/.config/...).
-# The schema, gesture grammar, binding priority, and validation rules are specified
-# in PLAN.md §5–§6. Run `touchpad-toolkit check` after editing; invalid configs are
-# rejected loudly (no silent clamping or fallback).
+sequences = []
 
-# ---------------------------------------------------------------------------
-# Device selection and calibration
-# ---------------------------------------------------------------------------
 [device]
-mode = "auto"          # "auto" (first supported touchpad) | "all" | "name" | "path"
-name = ""              # exact evdev name when mode = "name" (see `touchpad-toolkit list`)
-path = ""              # input node or /dev/input/by-* symlink when mode = "path"
-swap_xy = false        # swap calibrated x/y (for rotated touchpads)
+mode = "auto"
+name = ""
+path = ""
+swap_xy = false
 invert_x = false
 invert_y = false
-width_mm = 100.0       # fallback width used only when the touchpad reports no x resolution
-height_mm = 70.0       # fallback height used only when the touchpad reports no y resolution
+width_mm = 100.0
+height_mm = 70.0
 
-# ---------------------------------------------------------------------------
-# Gesture recognition thresholds (millimetres, degrees, milliseconds)
-# ---------------------------------------------------------------------------
 [engine]
 swipe_threshold_mm = 25.0
 pinch_threshold_mm = 15.0
@@ -30,51 +18,54 @@ tap_max_ms = 250
 tap_slop_mm = 8.0
 hold_ms = 500
 hold_slop_mm = 8.0
-gate_slop_mm = 10.0    # max drift of a held anchor finger for simultaneous combinations
-timeout_ms = 1500      # max start-to-end time for non-hold gestures; 0 = no timeout
-lock_pointer = true    # confine the X11 pointer while an axis/dock/potential gesture is active
-# cooldown_ms is intentionally absent: a completed sequence always requires all
-# contacts to lift before the next sequence can start.
+gate_slop_mm = 10.0
+timeout_ms = 1500
+lock_pointer = true
 
-# ---------------------------------------------------------------------------
-# Native media seeking (MPRIS2 over the session D-Bus)
-#   player = "auto"                          prefer playing, then recent paused
-#   player = "org.mpris.MediaPlayer2.vlc"    exact player bus name
-# mpv needs the mpv-mpris plugin; browsers/VLC expose MPRIS themselves.
-# ---------------------------------------------------------------------------
 [media]
 player = "auto"
 
-# ---------------------------------------------------------------------------
-# Named touchpad zones (percent of the calibrated pad; x right, y down)
-#   rect = [x, y, width, height]   (0..100, must fit inside the pad)
-# ---------------------------------------------------------------------------
-[zones]
-top-edge = { rect = [0.0, 0.0, 100.0, 12.0] }
-left-edge = { rect = [0.0, 12.0, 10.0, 76.0] }
-right-edge = { rect = [90.0, 12.0, 10.0, 76.0] }
-bottom-edge = { rect = [0.0, 88.0, 100.0, 12.0] }
+[zones.bottom-edge]
+rect = [
+    0.0,
+    88.0,
+    100.0,
+    12.0,
+]
 
-# More zones you can adapt (uncomment and reference from a binding or dock):
-# top-left = { rect = [0.0, 0.0, 25.0, 25.0] }
-# top-right = { rect = [75.0, 0.0, 25.0, 25.0] }
-# bottom-left = { rect = [0.0, 75.0, 25.0, 25.0] }
-# bottom-right = { rect = [75.0, 75.0, 25.0, 25.0] }
-# left-third = { rect = [0.0, 0.0, 33.3, 100.0] }
-# right-third = { rect = [66.7, 0.0, 33.3, 100.0] }
+[zones.left-edge]
+rect = [
+    0.0,
+    12.0,
+    10.0,
+    76.0,
+]
 
-# ---------------------------------------------------------------------------
-# HUD theme and quick-actions dock geometry (pixels at 1x; colours are #rrggbb)
-# ---------------------------------------------------------------------------
+[zones.right-edge]
+rect = [
+    90.0,
+    12.0,
+    10.0,
+    76.0,
+]
+
+[zones.top-edge]
+rect = [
+    0.0,
+    0.0,
+    100.0,
+    12.0,
+]
+
 [hud]
-item_width = 132.0     # equal segment width before monitor-fit scaling
+item_width = 132.0
 item_height = 44.0
 item_gap = 8.0
 padding = 10.0
 margin_top = 16.0
-pad_map_x = 1.0        # pad-map card position, 0=left/top .. 1=right/bottom (20 px inset)
+pad_map_x = 1.0
 pad_map_y = 0.0
-corner_radius = 12.0    # inner control corner radius; compositor rounds HUD window corners
+corner_radius = 0.0     # legacy, ignored: all toolkit UI is square; compositor may round HUD outer window
 font_size = 15.0
 background = "#1e1e2e"
 surface = "#313244"
@@ -83,34 +74,6 @@ text = "#cdd6f4"
 accent = "#b4befe"
 accent_text = "#1e1e2e"
 
-# ---------------------------------------------------------------------------
-# Bindings: run a shell command when a gesture completes
-#
-# Gesture grammar (N = 1..5 where legal; omit "N-finger-" for any finger count):
-#   [N-finger-]swipe-left|right|up|down|up-left|up-right|down-left|down-right
-#   [N-finger-]pinch-in|out|clockwise|anticlockwise
-#   [N-finger-]hold[+SECONDS]              (e.g. 3-finger-hold+0.5)
-#   [N-finger-]tap                         (taps require 2+ fingers)
-#
-# Optional constraints:
-#   zone = "name"       starting centroid must be inside this zone
-#   end_zone = "name"   ending centroid must be inside this zone
-#
-# Optional simultaneous combination ("gate-anchored gesture"):
-#   gate_zone = "name"  anchor finger(s) must start inside this zone and stay there
-#   gate_fingers = 1    how many anchor fingers (1..=3; default 1 when gate_zone is set)
-# Anchor fingers are excluded from the gesture: the remaining fingers make the swipe,
-# pinch, hold, or tap. The anchor must stay within gate_slop_mm and inside gate_zone.
-#
-# Exact finger-count bindings beat wildcard bindings; zone-constrained bindings beat
-# unconstrained ones. Sequential combinations live in [[sequences]] below. See PLAN.md
-# §6.2–§6.4 for the full rules.
-#
-# Adding any diagonal swipe for a finger count enables 8-sector swipe recognition
-# for that count (the default config below is cardinal-only).
-# ---------------------------------------------------------------------------
-
-# Three-finger swipes: focus the neighbouring tiled window in Qtile.
 [[bindings]]
 name = "focus-left"
 gesture = "3-finger-swipe-left"
@@ -131,176 +94,65 @@ name = "focus-down"
 gesture = "3-finger-swipe-down"
 command = "xdotool key super+Down"
 
-# Four-finger tap: toggle the active window's floating state in Qtile.
 [[bindings]]
 name = "toggle-floating"
 gesture = "4-finger-tap"
 command = "xdotool key super+Escape"
 
-# Example zone-constrained, diagonal, and simultaneous (gate-anchored) bindings
-# (uncomment to opt in):
-# [[bindings]]
-# name = "left-edge-focus-left"
-# gesture = "3-finger-swipe-left"
-# zone = "left-edge"
-# command = "xdotool key super+ctrl+Left"
-#
-# [[bindings]]
-# name = "browser-next-tab"
-# gesture = "3-finger-swipe-up-right"
-# command = "xdotool key ctrl+Tab"
-#
-# Anchor one finger in the bottom-left zone while two other fingers swipe left:
-# [[bindings]]
-# name = "anchored-two-finger-swipe-left"
-# gesture = "2-finger-swipe-left"
-# gate_zone = "bottom-left"
-# gate_fingers = 1
-# command = "xdotool key super+ctrl+Left"
-#
-# Commands support these placeholders (unknown {...} text is left untouched):
-#   {gesture} {fingers} {zone} {end_zone} {dx_mm} {dy_mm} {duration_ms}
-# Example: command = "notify-send 'Gesture' '{gesture} {fingers} fingers {dx_mm}mm'"
-#
-# ---------------------------------------------------------------------------
-# Sequential combinations: two to six gestures performed one after another.
-#
-# Each step is a binding-like trigger (gesture + optional zone/end_zone/gate_zone/
-# gate_fingers) with no command of its own. The next step must complete within
-# window_ms of the previous step's completion. When a sequence completes, its command
-# replaces any standalone binding for the final gesture; intermediate steps still run
-# their own bindings if one is configured, so prefer leader gestures with no binding.
-# Without sequences, gestures fire bindings exactly as above.
-# ---------------------------------------------------------------------------
-# [[sequences]]
-# name = "swipe-up-then-left"
-# window_ms = 900
-# command = "xdotool key super+shift+Left"
-# steps = [
-#   { gesture = "4-finger-swipe-up" },
-#   { gesture = "3-finger-swipe-left" },
-# ]
-
-# ---------------------------------------------------------------------------
-# Inline axes: continuous pad-driven controls inside a zone.
-#
-# The centroid coordinate along `axis` ("x" or "y") across the trigger zone maps to
-# 0..1 (top/left = 0, bottom/right = 1), then `invert = true` flips it. The control is
-# claimed at touch start when exactly `fingers` contacts land in `zone` (docks are
-# checked first, then axes in config order). Use hold_ms > 0 to require a short still
-# hold before the axis activates.
-#
-#   mode = "absolute"  pad position is the value, quantized to step_pct buckets; emits
-#                      an update on open and whenever the bucket changes.
-#   mode = "relative"  movement accumulates into whole step_pct steps, emitted at most
-#                      once per frame; residual below one step is dropped on release.
-#                      Relative command axes keep a persistent 50%-initialized level.
-#
-# action = "command" (default) runs the shell command with axis placeholders.
-# action = "media_seek" controls the selected MPRIS2 player (no command): absolute
-#   mode maps pad position to the timeline; relative mode moves in seek_step_ms steps
-#   (100..=60000, default 5000, relative only) from the current position.
-# on_leave = "continue" (default) keeps tracking outside the zone; "cancel" stops;
-#   "undo" (media_seek only) also restores the position at gesture start.
-#
-# overlay = true shows a small top-centre popup while the axis is active (slider for
-# command axes, track title + time + timeline for media seek). Use overlay = false for
-# silent controls like scrolling.
-#
-# Axis placeholders: {axis} {zone} {value} {value_pct} {steps} {delta_steps} {delta_pct}
-# ---------------------------------------------------------------------------
-
-# Bottom-edge horizontal drag -> vertical wheel scroll (silent, relative).
-# Sliding right emits positive delta_steps (wheel down via button 5); left is negative
-# (wheel up via button 4). Comment out the active Seek axis below if using this.
-# [[axes]]
-# name = "bottom-edge-scroll"
-# zone = "bottom-edge"
-# axis = "x"
-# fingers = 1
-# hold_ms = 0
-# mode = "relative"
-# step_pct = 3.0
-# overlay = false
-# command = "if [ {delta_steps} -gt 0 ]; then xdotool click --repeat {steps} 5; else xdotool click --repeat {steps} 4; fi"
-
-# Left-edge vertical drag -> brightness, top = high (invert = true), with a popup.
 [[axes]]
 name = "brightness"
 zone = "left-edge"
 axis = "y"
 fingers = 1
-hold_ms = 0
 mode = "absolute"
+command = "brightnessctl set {value_pct}%"
+hold_ms = 0
 step_pct = 1.0
 invert = true
 label = "Brightness"
 overlay = true
-command = "brightnessctl set {value_pct}%"
 
-# Right-edge vertical drag -> volume, top = high (invert = true), with a popup.
 [[axes]]
 name = "volume"
 zone = "right-edge"
 axis = "y"
 fingers = 1
-hold_ms = 0
 mode = "absolute"
+command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
+hold_ms = 0
 step_pct = 1.0
 invert = true
 label = "Volume"
 overlay = true
-command = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
 
-# Native MPRIS2 media seek variants. The active default below uses absolute mode
-# (finger position maps to the timeline); switch to relative mode + seek_step_ms for
-# fixed time steps from the current position. on_leave="undo" restores the starting
-# position if the finger drifts above the bottom edge.
 [[axes]]
 name = "seek"
 zone = "bottom-edge"
 axis = "x"
 fingers = 1
-hold_ms = 0
-action = "media_seek"
 mode = "absolute"
+hold_ms = 0
 step_pct = 0.5
-on_leave = "undo"
+invert = false
 label = "Seek"
 overlay = true
+action = "media_seek"
+on_leave = "undo"
 
-# Relative media seek variant (comment out the absolute axis above):
-# [[axes]]
-# name = "seek-relative"
-# zone = "bottom-edge"
-# axis = "x"
-# fingers = 1
-# hold_ms = 0
-# action = "media_seek"
-# mode = "relative"
-# step_pct = 2.0
-# seek_step_ms = 5000
-# on_leave = "undo"
-# label = "Seek"
-# overlay = true
-
-# ---------------------------------------------------------------------------
-# Quick-actions dock: touchpad-driven overlay shown at the top of the screen.
-#
-# While the dock is open, the horizontal centroid of all active contacts selects
-# an item (pad x divided into equal segments) and lifting every finger commits it.
-# The default trigger is three fingers starting in the top-edge zone. Docks are checked
-# before axes (config order), and both take precedence over bindings for a claimed touch
-# sequence. Set hold_ms > 0 to require the fingers to stay still before the dock opens
-# (useful with fingers = 1). The popup slot is shared with overlay-enabled axes.
-# ---------------------------------------------------------------------------
 [[docks]]
 name = "quick-actions"
 zone = "top-edge"
 fingers = 3
 hold_ms = 0
-items = [
-  { label = "Close", command = "wmctrl -c :ACTIVE:" },
-  { label = "Next layout", command = "xdotool key super+Tab" },
-  { label = "Toggle float", command = "xdotool key super+Escape" },
-]
+
+[[docks.items]]
+label = "Close"
+command = "wmctrl -c :ACTIVE:"
+
+[[docks.items]]
+label = "Next layout"
+command = "xdotool key super+Tab"
+
+[[docks.items]]
+label = "Toggle float"
+command = "xdotool key super+Escape"
