@@ -42,7 +42,9 @@ built around **absolute position detection**.
     Disable with `[engine] lock_pointer = false`.
 - **Graphical configuration editor (MVP)**
   - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
-    lavender accent, sidebar navigation, card sections, and a sticky status/action footer,
+    lavender accent, square styling, sidebar navigation with full-height active marker,
+    consistent grid-aligned parameter rows (fixed left label column and control column),
+    card sections, and a sticky status/action footer,
     for editing the same TOML configuration: device selection/calibration, thresholds,
     visual zone editor, bindings, sequential combinations, gate anchors, axes, dock items,
     and HUD theme (including a draggable pad-map placement preview)

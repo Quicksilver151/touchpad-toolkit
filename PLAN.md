@@ -1447,9 +1447,16 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   `#f9e2af`, red `#f38ba8`, crust `#11111b`. Body ~13.5px, headings 21–22px, helper/section labels 11.5–12px,
   monospace only for commands/TOML/hex; interactive controls ~28–30px high with square
   corners (all egui/custom rounding zero) and visible hover/active/disabled/focus states.
+  **Form alignment:** every parameter uses one consistent single-column grid — labels are
+  left-aligned in a fixed 170px column, controls start on one vertical axis in the next
+  column, and only a small set of widths is used (text 280/320px, combos 180px, numeric
+  140px, short x/y 90px). Related fields are grouped with section headings; helper text
+  sits beneath in the control column. Collection editors (Bindings/Sequences/Axes/Docks)
+  repeat the same rows inside each square card, with title and delete action on their own
+  header row; no ad-hoc inline parameter rows.
   - **Sidebar (~184px, mantle background):** brand `Touchpad` / `Toolkit` (accent second
     line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active square
-    surface0 highlight + 3px accent left bar, muted text, hover highlight. Top group: Device &
+    surface0 highlight + full-row-height 3px accent left bar, muted text, hover highlight. Top group: Device &
     Pad, Engine, Bindings, Sequences, Axes, Docks, HUD Theme. **Raw TOML** is pinned at the
     bottom with a quiet config-file caption (full path on hover).
   - **Content pane (base background, 22×18px margins):** active page only, in a per-page

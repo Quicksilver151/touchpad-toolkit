@@ -156,8 +156,13 @@ xwininfo -id "$win" | grep -q 'Height: 1000' || fail "settings window did not gr
 
 # Popup opacity animation/repaint deadlines must play without continuous input:
 # open the Device selection ComboBox, then idle and require new painted frames.
+wait_rect dev-mode
 before=$(grep -c '^UI_RECT ' "$tmp/app.err")
-xdotool mousemove --sync 400 250
+line=$(ui_rect dev-mode)
+read -r _ _ x y w h <<<"$line"
+cx=$(awk -v x="$x" -v w="$w" 'BEGIN { printf "%d", 80 + x + w / 2 }')
+cy=$(awk -v y="$y" -v h="$h" 'BEGIN { printf "%d", 80 + y + h / 2 }')
+xdotool mousemove --sync "$cx" "$cy"
 sleep 0.15
 xdotool mousedown 1
 sleep 0.08
