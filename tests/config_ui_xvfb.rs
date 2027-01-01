@@ -65,7 +65,7 @@ fn settings_window_opens_paints_and_closes() {
     assert_eq!(hint_values[0] & 16, 16, "PMinSize flag must be set");
     assert_eq!(
         (hint_values[5], hint_values[6]),
-        (680, 520),
+        (800, 520),
         "min width/height"
     );
     let net_pid = conn

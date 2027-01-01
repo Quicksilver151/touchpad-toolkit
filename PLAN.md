@@ -1433,11 +1433,11 @@ present and `bottom-left = [0, 75, 25, 25]`%:
 
 - **Invocation/lifecycle:** tray **Configure…** opens a normal WM-managed X11 window
   (title `Touchpad Toolkit Settings`, class `touchpad-toolkit`, resizable default
-  **820×640**, minimum **680×520**) or focuses/raises it if already open. Window metadata
+  **820×640**, minimum **800×520**) or focuses/raises it if already open. Window metadata
   must be well-formed EWMH/ICCCM for real WMs: `_NET_WM_WINDOW_TYPE_NORMAL`, normal
   WM protocol `WM_DELETE_WINDOW`, `_NET_WM_PID`, and a full 18-entry
   `WM_NORMAL_HINTS`/`WM_SIZE_HINTS` (using the standard WmSizeHints encoding, min size
-  680×520) so WMs such as Qtile can parse it without error. Closing the window destroys
+  800×520) so WMs such as Qtile can parse it without error. Closing the window destroys
   its window/EGL surface/GL buffers while the daemon, HUD, and tray keep running;
   Configure… recreates it. One instance; no extra process/thread. Quit/SIGTERM closes it
   cleanly.
@@ -1449,33 +1449,41 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   `#f9e2af`, red `#f38ba8`, crust `#11111b`. Body ~13.5px, headings 21–22px, helper/section labels 11.5–12px,
   monospace only for commands/TOML/hex; interactive controls ~28–30px high with square
   corners (all egui/custom rounding zero) and visible hover/active/disabled/focus states.
-  **Form alignment:** every parameter uses one consistent single-column grid — labels are
-  left-aligned in a fixed 170px column, controls start on one vertical axis in the next
-  column, and only a small set of widths is used (text 280/320px, combos 180px, numeric
-  140px, short x/y 90px). Related fields are grouped with section headings; helper text
-  sits beneath in the control column. Collection editors (Bindings/Sequences/Axes/Docks)
-  repeat the same rows inside each square card, with title and delete action on their own
-  header row; no ad-hoc inline parameter rows.
+  **Form layout & density:** compact desktop-settings density with one 30px control
+  height for text inputs, combos, number fields and buttons; text vertically centered.
+  Two field categories share a 150px left label column: (1) **stretched** text fields and
+  multiline text areas fill the remaining row to the card's right padding; (2)
+  **fixed-size** combos, number fields and buttons use one 124px width and are
+  right-aligned on a shared right edge (toggles are fixed-size and right-aligned too).
+  Buttons all use this fixed width/height. Content margins are 16×12, cards use 12px
+  padding and 6px gaps, rows 4px gaps. Command fields are auto-growing monospace multiline
+  areas (minimum 2 rows, full control-column width); Raw TOML uses a large scrollable
+  multiline editor (~460px maximum height). Selected text in every text edit is recolored
+  dark (`crust`) on the lavender selection highlight so contrast stays high. Related
+  fields are grouped with section headings; helper text sits in the control column.
+  Collection editors repeat the same rows inside square cards with title/delete header
+  rows; no ad-hoc inline parameter rows.
   - **Sidebar (~184px, mantle background):** brand `Touchpad` / `Toolkit` (accent second
     line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active square
     surface0 highlight + full-row-height 3px accent left bar, muted text, hover highlight. Top group: Device &
     Pad, Engine, Bindings, Sequences, Axes, Docks, HUD Theme. **Raw TOML** is pinned at the
     bottom with a quiet config-file caption (full path on hover).
-  - **Content pane (base background, 22×18px margins):** active page only, in a per-page
+  - **Content pane (base background, 16×12px margins):** active page only, in a per-page
     scroll area; page title + short muted description + divider, then square cards
-    (`#24273a`, 1px surface1 border, 14px padding) with uppercase muted
+    (`#24273a`, 1px surface1 border, 12px padding) with uppercase muted
     section headings. Collection pages (Bindings/Sequences/Axes/Docks) use one card per
     item with a strong title, subtle row delete action, and the page's add button in the
     header toolbar; Engine/Theme group related settings into cards; Device & Pad shows the
     styled pad-map preview beside a zone list; Raw TOML wraps its monospace editor in a
     card with a visible Load button.
-  - **Sticky full-width footer (mantle background, top border, ~84px):** spans below both
+  - **Sticky full-width footer (mantle background, top border, ~70px):** spans below both
     sidebar and content. Left: colored status dot + pill (`No unsaved changes` green /
     `Saved, not applied` yellow / `Unsaved changes` yellow) and semantic status message
     with text+color. Right: custom-painted buttons in priority order **Save & Apply**
     (primary accent, lavender border/hover), **Apply** (secondary), **Close** (ghost),
-    **Reload from file**, **Reset defaults** (subtle), and a custom **Auto save** toggle
-    switch (off by default, session-local; square track/knob). Dirty Reset/Reload/Close (button or WM close)
+    **Reload from file**, **Reset defaults** (subtle), all fixed 124×30px; the custom
+    **Auto save** toggle (off by default, session-local; square track/knob) sits at the
+    right of the status row. Dirty Reset/Reload/Close (button or WM close)
     replace the action row with an inline confirmation (`Keep editing` / destructive
     confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
   - **Contrast rule:** text/glyphs placed on accent/lavender fills (primary buttons,
@@ -1714,7 +1722,7 @@ implementation and needs owner go-ahead.
   Configure… managed window, geometry/class/type, edits, dirty-state guards, apply/reload,
   session restart, resource/FD/window cleanup on close and Quit/SIGTERM, and closed-UI
   zero idle CPU; the Xvfb smoke test also asserts the full `WM_NORMAL_HINTS` property
-  (18 CARD32, PMinSize flag, min 680×520) and `_NET_WM_PID` so malformed hints cannot
+  (18 CARD32, PMinSize flag, min 800×520) and `_NET_WM_PID` so malformed hints cannot
   regress real-WM window management; style tests assert the Catppuccin Mocha + lavender
   palette, and the pad-map placement preview/percent fields edit `pad_map_x`/`pad_map_y`.
   Private-Xvfb `tests/config-ui-edit-xvfb.sh` drives real xdotool clicks/typing
