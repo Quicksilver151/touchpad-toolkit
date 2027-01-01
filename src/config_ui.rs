@@ -27,7 +27,7 @@ use crate::config::{Axis, AxisKind, AxisMode, Binding, Config, Dock, DockItem, S
 use crate::gesture::{Direction, GateConstraint, Gesture, GestureKind, PinchMotion, parse_gesture};
 use crate::gl::egl::EglContext;
 use crate::hud::painter::{EguiPainter, parse_hex_color};
-use crate::xim::{KeyInput, XimClient, XimResult};
+use crate::xim::{KeyInput, XimClient};
 use crate::zones::Zone;
 
 const TITLE: &str = "Touchpad Toolkit Settings";
@@ -857,9 +857,7 @@ impl ConfigUi {
 
     pub fn raw_fds(&self) -> Vec<RawFd> {
         let mut fds = vec![self.window.raw_fd()];
-        if let Some(xim) = &self.xim
-            && xim.has_input_context()
-        {
+        if let Some(xim) = &self.xim {
             fds.push(xim.fd());
         }
         fds
@@ -876,34 +874,6 @@ impl ConfigUi {
     }
     pub fn is_focused(&self) -> bool {
         self.focused
-    }
-
-    fn apply_xim_result(&mut self, result: XimResult, e: &xproto::KeyPressEvent, press: bool) {
-        let was_composing = self.ime_composing;
-        let preedit = self.xim.as_mut().and_then(|xim| xim.take_preedit());
-        let has_commit = matches!(
-            &result,
-            XimResult::Key(key) if press && !key.text.is_empty()
-        );
-        if let Some(text) = preedit
-            && !(text.is_empty() && has_commit)
-        {
-            self.ime_composing = !text.is_empty();
-            self.events.push(EguiEvent::Ime(ImeEvent::Preedit(text)));
-            self.force_redraw = true;
-        }
-        match result {
-            XimResult::Consumed => {}
-            XimResult::Key(key)
-                if press && !key.text.is_empty() && (self.ime_composing || was_composing) =>
-            {
-                self.ime_composing = false;
-                self.events.push(EguiEvent::Ime(ImeEvent::Commit(key.text)));
-                self.force_redraw = true;
-            }
-            XimResult::Key(key) => self.process_key_input(key),
-            XimResult::Unavailable => self.process_keymap_input(e, press),
-        }
     }
 
     fn process_keymap_input(&mut self, e: &xproto::KeyPressEvent, press: bool) {
@@ -924,15 +894,25 @@ impl ConfigUi {
     }
 
     fn pump_xim_events(&mut self) {
-        let preedit = if let Some(xim) = self.xim.as_mut() {
-            xim.drain_events();
-            xim.take_preedit()
-        } else {
-            None
+        let (keys, preedit) = match self.xim.as_mut() {
+            Some(xim) => {
+                let keys = xim.drain_keys();
+                (keys, xim.take_preedit())
+            }
+            None => return,
         };
         if let Some(text) = preedit {
             self.ime_composing = !text.is_empty();
             self.events.push(EguiEvent::Ime(ImeEvent::Preedit(text)));
+            self.force_redraw = true;
+        }
+        for key in keys {
+            if key.press && !key.text.is_empty() && self.ime_composing {
+                self.ime_composing = false;
+                self.events.push(EguiEvent::Ime(ImeEvent::Commit(key.text)));
+            } else {
+                self.process_key_input(key);
+            }
             self.force_redraw = true;
         }
     }
@@ -1233,67 +1213,17 @@ impl ConfigUi {
                     }
                 }
                 KeyPress(e) if e.event == self.window.window => {
-                    self.modifiers = modifiers_from_state(e.state);
-                    let shift = e.state.contains(KeyButMask::SHIFT);
-                    let keysym = self.keymap.keysym(e.detail, shift);
-                    let ctrl_shortcut = self.modifiers.ctrl && !self.modifiers.alt;
-                    if ctrl_shortcut {
-                        // Clipboard/edit shortcuts bypass XIM so they always work while
-                        // an input method is active.
-                        self.process_key_input(KeyInput {
-                            press: true,
-                            keysym,
-                            text: String::new(),
-                            state: xlib_state_from_keybutmask(e.state),
-                        });
-                    } else {
-                        let mut result = XimResult::Unavailable;
-                        if let Some(xim) = self.xim.as_mut()
-                            && xim.has_input_context()
-                        {
-                            let data = crate::xim::KeyEventData {
-                                press: true,
-                                keycode: u32::from(e.detail),
-                                state: xlib_state_from_keybutmask(e.state),
-                                time: e.time,
-                                root: e.root,
-                                event: e.event,
-                                child: e.child,
-                                root_x: e.root_x,
-                                root_y: e.root_y,
-                                event_x: e.event_x,
-                                event_y: e.event_y,
-                                same_screen: e.same_screen,
-                            };
-                            result = xim.translate_key(&data);
-                        }
-                        self.apply_xim_result(result, &e, true);
+                    if self.xim.is_none() {
+                        self.modifiers = modifiers_from_state(e.state);
+                        self.process_keymap_input(&e, true);
+                        self.force_redraw = true;
                     }
-                    self.force_redraw = true;
                 }
                 KeyRelease(e) if e.event == self.window.window => {
-                    self.modifiers = modifiers_from_state(e.state);
-                    let mut result = XimResult::Unavailable;
-                    if let Some(xim) = self.xim.as_mut()
-                        && xim.has_input_context()
-                    {
-                        let data = crate::xim::KeyEventData {
-                            press: false,
-                            keycode: u32::from(e.detail),
-                            state: xlib_state_from_keybutmask(e.state),
-                            time: e.time,
-                            root: e.root,
-                            event: e.event,
-                            child: e.child,
-                            root_x: e.root_x,
-                            root_y: e.root_y,
-                            event_x: e.event_x,
-                            event_y: e.event_y,
-                            same_screen: e.same_screen,
-                        };
-                        result = xim.translate_key(&data);
+                    if self.xim.is_none() {
+                        self.modifiers = modifiers_from_state(e.state);
+                        self.process_keymap_input(&e, false);
                     }
-                    self.apply_xim_result(result, &e, false);
                 }
                 SelectionRequest(e) if e.owner == self.window.window => {
                     self.handle_selection_request(&e);
@@ -2627,22 +2557,6 @@ fn sync_axis_label(
     (label.is_empty() || label == old_name || label == generic_label).then(|| new_name.to_string())
 }
 
-fn relative_command_for_default(command: &str) -> Option<&'static str> {
-    match command.trim() {
-        "brightnessctl set {value_pct}%" => Some("brightnessctl set {delta_pct}%"),
-        "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%" => Some(
-            "d={delta_pct}; case \"$d\" in +*) wpctl set-volume @DEFAULT_AUDIO_SINK@ \"${d#+}%+\" ;; *) wpctl set-volume @DEFAULT_AUDIO_SINK@ \"${d#-}%-\" ;; esac",
-        ),
-        _ => None,
-    }
-}
-
-fn command_has_relative_placeholder(command: &str) -> bool {
-    ["{delta_pct}", "{delta_steps}", "{steps}"]
-        .iter()
-        .any(|token| command.contains(token))
-}
-
 fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
     panel_heading(ui, Page::Axes.label(), Page::Axes.description());
     let zones = zone_options(&state.draft.zones);
@@ -2728,11 +2642,6 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
                         .suffix(" ms"),
                 );
             });
-            if a.mode == AxisMode::Relative
-                && let Some(relative) = relative_command_for_default(&a.command)
-            {
-                a.command = relative.to_string();
-            }
             ui.horizontal(|ui| {
                 field_label(ui, "Step %");
                 ui.add(
@@ -2748,16 +2657,6 @@ fn page_axes(ui: &mut egui::Ui, state: &mut UiState) {
             });
             if let Some(label) = sync_axis_label(&old_name, &a.name, &a.label, &generic_label) {
                 a.label = label;
-            }
-            if a.mode == AxisMode::Relative && !command_has_relative_placeholder(&a.command) {
-                ui.label(
-                    RichText::new(
-                        "Relative mode fires on accumulated steps; use {delta_pct}, {delta_steps}, or {steps} (not only {value_pct}, which is the absolute axis position).",
-                    )
-                    .size(11.5)
-                    .color(COL_YELLOW),
-                );
-                ui.add_space(3.0);
             }
             command_row(ui, &mut a.command);
         });
@@ -3550,24 +3449,6 @@ fn draw_ui(ctx: &Context, state: &mut UiState) -> Vec<UiAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn relative_axis_defaults_and_placeholder_detection() {
-        assert_eq!(
-            relative_command_for_default("brightnessctl set {value_pct}%"),
-            Some("brightnessctl set {delta_pct}%")
-        );
-        let wpctl =
-            relative_command_for_default("wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%")
-                .expect("wpctl relative rewrite");
-        assert!(wpctl.contains("{delta_pct}") && wpctl.contains("${d#+}%+"));
-        assert_eq!(relative_command_for_default("custom {value_pct}"), None);
-        assert!(command_has_relative_placeholder("scroll {delta_steps}"));
-        assert!(command_has_relative_placeholder("echo {steps}"));
-        assert!(!command_has_relative_placeholder(
-            "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value_pct}%"
-        ));
-    }
 
     #[test]
     fn axis_name_syncs_auto_popup_label_but_preserves_custom_label() {

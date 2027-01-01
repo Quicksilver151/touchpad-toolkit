@@ -6,7 +6,8 @@
 //! If no input-method server is available, callers fall back to the keymap directly.
 
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use std::os::fd::RawFd;
 use std::ptr;
 
@@ -49,6 +50,8 @@ use std::ffi::c_uint;
 
 const KEY_PRESS: c_int = 2;
 const KEY_RELEASE: c_int = 3;
+const KEY_PRESS_MASK: c_long = 1 << 0;
+const KEY_RELEASE_MASK: c_long = 1 << 1;
 const X_LOOKUP_KEY_SYM: c_int = 1;
 const X_LOOKUP_CHARS: c_int = 2;
 const X_LOOKUP_BOTH: c_int = 4;
@@ -74,6 +77,7 @@ unsafe extern "C" {
     fn XDestroyIC(ic: *mut XlibIc);
     fn XSetICFocus(ic: *mut XlibIc);
     fn XUnsetICFocus(ic: *mut XlibIc);
+    fn XSelectInput(display: *mut XlibDisplay, window: c_ulong, mask: c_long) -> c_int;
     fn XSync(display: *mut XlibDisplay, discard: c_int) -> c_int;
     fn XFlush(display: *mut XlibDisplay) -> c_int;
     fn XPending(display: *mut XlibDisplay) -> c_int;
@@ -191,16 +195,6 @@ unsafe extern "C" fn ime_draw(_ic: *mut c_void, _client: *mut c_void, call: *mut
 
 unsafe extern "C" fn ime_caret(_ic: *mut c_void, _client: *mut c_void, _call: *mut c_void) {}
 
-/// Result of forwarding a key event into XIM.
-pub enum XimResult {
-    /// XIM consumed the key (e.g. preedit composition); do not insert raw text.
-    Consumed,
-    /// XIM translated the key to a key/text event.
-    Key(KeyInput),
-    /// XIM/IC was available but produced no translation; caller may fall back.
-    Unavailable,
-}
-
 /// One translated keyboard event after XIM filtering/lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInput {
@@ -208,23 +202,6 @@ pub struct KeyInput {
     pub keysym: u32,
     pub text: String,
     pub state: u32,
-}
-
-/// Fields from an `x11rb` key event needed to forward it into XIM.
-#[derive(Debug, Clone, Copy)]
-pub struct KeyEventData {
-    pub press: bool,
-    pub keycode: u32,
-    pub state: u32,
-    pub time: u32,
-    pub root: u32,
-    pub event: u32,
-    pub child: u32,
-    pub root_x: i16,
-    pub root_y: i16,
-    pub event_x: i16,
-    pub event_y: i16,
-    pub same_screen: bool,
 }
 
 unsafe fn create_ic(im: *mut XlibIm, window: c_ulong) -> Option<*mut XlibIc> {
@@ -282,7 +259,7 @@ pub struct XimClient {
     im: *mut XlibIm,
     ic: *mut XlibIc,
     window: c_ulong,
-    consumed_keycode: Option<u32>,
+    pending_state: HashMap<u32, u32>,
 }
 
 impl XimClient {
@@ -301,7 +278,7 @@ impl XimClient {
                 im,
                 ic: ptr::null_mut(),
                 window: 0,
-                consumed_keycode: None,
+                pending_state: HashMap::new(),
             })
         }
     }
@@ -317,6 +294,7 @@ impl XimClient {
     pub fn attach(&mut self, window: u32) {
         self.window = c_ulong::from(window);
         unsafe {
+            XSelectInput(self.display, self.window, KEY_PRESS_MASK | KEY_RELEASE_MASK);
             if !self.im.is_null() {
                 let ic = create_ic(self.im, self.window).or_else(|| {
                     // Fallback style for servers without preedit callbacks.
@@ -359,140 +337,115 @@ impl XimClient {
         }
     }
 
-    /// Drain XIM protocol/client events on the Xlib connection (no key events are
-    /// selected there; actual key events arrive through x11rb and are forwarded below).
-    pub fn drain_events(&mut self) {
+    /// Drain real Xlib events: forward keys through XIM and return the keys/commits
+    /// that survive filtering. `XFilterEvent` must be called with `None` as the window
+    /// argument so Xlib XIM can re-inject unfiltered keys after protocol round-trips.
+    pub fn drain_keys(&mut self) -> Vec<KeyInput> {
+        let mut out = Vec::new();
         unsafe {
             while XPending(self.display) > 0 {
                 let mut event = XEvent([0; 24]);
                 XNextEvent(self.display, &mut event);
-                let _ = XFilterEvent(&mut event, self.window);
-            }
-        }
-    }
-
-    fn make_key_event(&self, data: &KeyEventData) -> XEvent {
-        let mut event = XEvent([0; 24]);
-        unsafe {
-            let key = (&mut event as *mut XEvent).cast::<XKeyEvent>();
-            key.write(XKeyEvent {
-                type_: if data.press { KEY_PRESS } else { KEY_RELEASE },
-                serial: 0,
-                send_event: 0,
-                display: self.display,
-                window: self.window,
-                root: c_ulong::from(data.root),
-                subwindow: c_ulong::from(data.child),
-                time: c_ulong::from(data.time),
-                x: c_int::from(data.event_x),
-                y: c_int::from(data.event_y),
-                x_root: c_int::from(data.root_x),
-                y_root: c_int::from(data.root_y),
-                state: data.state,
-                keycode: data.keycode,
-                same_screen: i32::from(data.same_screen),
-            });
-        }
-        event
-    }
-
-    /// Forward a key event through XIM. Returns `None` when XIM consumes the key
-    /// (e.g. while composing preedit), otherwise returns the translated key/text.
-    pub fn translate_key(&mut self, data: &KeyEventData) -> XimResult {
-        let mut event = self.make_key_event(data);
-        let filtered = unsafe { XFilterEvent(&mut event, self.window) != 0 };
-        if filtered {
-            let ime_feedback = IME_STATE.with(|state| {
-                let state = state.borrow();
-                !state.preedit.is_empty() || state.pending.is_some()
-            });
-            if ime_feedback {
-                if data.press {
-                    self.consumed_keycode = Some(data.keycode);
-                } else if self.consumed_keycode == Some(data.keycode) {
-                    self.consumed_keycode = None;
+                let key_ptr = (&mut event as *mut XEvent).cast::<XKeyEvent>();
+                let event_type = (*key_ptr).type_;
+                if event_type != KEY_PRESS && event_type != KEY_RELEASE {
+                    let _ = XFilterEvent(&mut event, 0);
+                    continue;
                 }
-                return XimResult::Consumed;
-            }
-            // Some servers (or a misconfigured XIM setup) filter keys without ever
-            // producing preedit callbacks. Treat that as unavailable so normal typing
-            // falls back to the direct keymap instead of swallowing every key.
-            if self.consumed_keycode == Some(data.keycode) {
-                self.consumed_keycode = None;
-            }
-            return XimResult::Unavailable;
-        }
-        if !data.press {
-            if self.consumed_keycode == Some(data.keycode) {
-                self.consumed_keycode = None;
-                return XimResult::Consumed;
-            }
-            let key_ptr = (&mut event as *mut XEvent).cast::<XKeyEvent>();
-            let keysym = unsafe { XLookupKeysym(key_ptr, 0) };
-            return XimResult::Key(KeyInput {
-                press: false,
-                keysym: keysym as u32,
-                text: String::new(),
-                state: data.state,
-            });
-        }
-        unsafe {
-            let key_ptr = (&mut event as *mut XEvent).cast::<XKeyEvent>();
-            let mut keysym: c_ulong = 0;
-            let mut status: c_int = 0;
-            let mut buffer = vec![0u8; 256];
-            let mut len = if self.ic.is_null() {
-                let n = XLookupString(
-                    key_ptr,
-                    buffer.as_mut_ptr().cast::<c_char>(),
-                    buffer.len() as c_int,
-                    &mut keysym,
-                    ptr::null_mut(),
-                );
-                status = if n > 0 {
-                    X_LOOKUP_CHARS
+                let press = event_type == KEY_PRESS;
+                let keycode = (*key_ptr).keycode;
+                let state = (*key_ptr).state;
+                if press {
+                    // Xlib XIM re-injects filtered KeyPress events with modifier bits
+                    // cleared; remember the original state until the unfiltered event.
+                    self.pending_state.insert(keycode, state);
+                }
+                let filtered = XFilterEvent(&mut event, 0) != 0;
+                if filtered {
+                    continue;
+                }
+                let state = if press {
+                    self.pending_state.remove(&keycode).unwrap_or(state)
                 } else {
-                    X_LOOKUP_KEY_SYM
+                    state
                 };
-                n
-            } else {
-                Xutf8LookupString(
-                    self.ic,
-                    key_ptr,
-                    buffer.as_mut_ptr().cast::<c_char>(),
-                    buffer.len() as c_int,
-                    &mut keysym,
-                    &mut status,
-                )
-            };
-            if len == X_BUFFER_OVERFLOW {
-                let needed = (-len).max(0) as usize;
-                buffer.resize(needed, 0);
-                len = Xutf8LookupString(
-                    self.ic,
-                    key_ptr,
-                    buffer.as_mut_ptr().cast::<c_char>(),
-                    buffer.len() as c_int,
-                    &mut keysym,
-                    &mut status,
-                );
+                if !press {
+                    let keysym = XLookupKeysym(key_ptr, 0);
+                    out.push(KeyInput {
+                        press: false,
+                        keysym: keysym as u32,
+                        text: String::new(),
+                        state,
+                    });
+                    continue;
+                }
+                let mut keysym: c_ulong = 0;
+                let mut status: c_int = 0;
+                let mut buffer = vec![0u8; 256];
+                let mut len = if self.ic.is_null() {
+                    let n = XLookupString(
+                        key_ptr,
+                        buffer.as_mut_ptr().cast::<c_char>(),
+                        buffer.len() as c_int,
+                        &mut keysym,
+                        ptr::null_mut(),
+                    );
+                    status = if n > 0 {
+                        X_LOOKUP_CHARS
+                    } else {
+                        X_LOOKUP_KEY_SYM
+                    };
+                    n
+                } else {
+                    Xutf8LookupString(
+                        self.ic,
+                        key_ptr,
+                        buffer.as_mut_ptr().cast::<c_char>(),
+                        buffer.len() as c_int,
+                        &mut keysym,
+                        &mut status,
+                    )
+                };
+                if len == X_BUFFER_OVERFLOW {
+                    let needed = (-len).max(0) as usize;
+                    buffer.resize(needed, 0);
+                    len = if self.ic.is_null() {
+                        XLookupString(
+                            key_ptr,
+                            buffer.as_mut_ptr().cast::<c_char>(),
+                            buffer.len() as c_int,
+                            &mut keysym,
+                            ptr::null_mut(),
+                        )
+                    } else {
+                        Xutf8LookupString(
+                            self.ic,
+                            key_ptr,
+                            buffer.as_mut_ptr().cast::<c_char>(),
+                            buffer.len() as c_int,
+                            &mut keysym,
+                            &mut status,
+                        )
+                    };
+                }
+                let mut text = String::new();
+                if len > 0 && (status & (X_LOOKUP_CHARS | X_LOOKUP_BOTH)) != 0 {
+                    let bytes = &buffer[..len as usize];
+                    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+                    text = String::from_utf8_lossy(bytes).into_owned();
+                }
+                if keysym == 0 && text.is_empty() {
+                    continue;
+                }
+                out.push(KeyInput {
+                    press: true,
+                    keysym: keysym as u32,
+                    text,
+                    state,
+                });
             }
-            let mut text = String::new();
-            if len > 0 && (status & (X_LOOKUP_CHARS | X_LOOKUP_BOTH)) != 0 {
-                let bytes = &buffer[..len as usize];
-                let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
-                text = String::from_utf8_lossy(bytes).into_owned();
-            }
-            if keysym == 0 && text.is_empty() {
-                return XimResult::Unavailable;
-            }
-            XimResult::Key(KeyInput {
-                press: true,
-                keysym: keysym as u32,
-                text,
-                state: data.state,
-            })
         }
+        out
     }
 }
 
