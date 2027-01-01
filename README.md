@@ -36,9 +36,10 @@ built around **absolute position detection**.
     `cancel`, or (media seek) `undo` back to the starting playback position
   - Optional small popup while adjusting: label/fill/percentage for command axes, or
     track title + elapsed/total time + timeline for media seek
-  - Optional pointer lock (`[engine] lock_pointer = true`): confines the X11 pointer
-    while an axis, quick-actions dock, or potential non-tap gesture is active so the
-    cursor cannot move; released immediately when the gesture ends/cancels
+  - Pointer lock enabled by default (including media-seek scrubs): confines the X11
+    pointer while an axis, quick-actions dock, or potential non-tap gesture is active
+    so the cursor cannot move; released immediately when the gesture ends/cancels.
+    Disable with `[engine] lock_pointer = false`.
 - **Graphical configuration editor (MVP)**
   - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
     lavender accent, sidebar navigation, card sections, and a sticky status/action footer,
@@ -460,10 +461,10 @@ overlay = true          # optional media popup with title + time + timeline
   - `overlay = true` shows the small top-centre popup while active: slider (label, fill,
     percent) for command axes, or title + elapsed/total time + timeline for media seek.
     `overlay = false` shows nothing. The popup slot is shared with the quick-actions dock.
-  - `[engine] lock_pointer = true` uses `XGrabPointer` to confine the X11 pointer to a
-    1×1 window at its current position while an axis/dock is owned or pending, or while a
-    tracking touch could become a configured non-tap gesture (respecting finger count,
-    start zone, and gate anchors). It ungrabs on lift, cancel/leave, pause, reload, and
+  - `[engine] lock_pointer` (default `true`, including media-seek scrub axes) uses
+    `XGrabPointer` to confine the X11 pointer to a 1×1 window at its current position
+    while an axis/dock is owned or pending, or while a tracking touch could become a
+    configured non-tap gesture (respecting finger count, start zone, and gate anchors). It ungrabs on lift, cancel/leave, pause, reload, and
     quit. It never grabs the touchpad (`EVIOCGRAB`) and is a no-op in `--headless` mode;
     a grab conflict with another client is logged and non-fatal (cursor then behaves
     normally for that gesture).

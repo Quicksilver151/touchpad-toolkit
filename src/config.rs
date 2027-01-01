@@ -93,7 +93,7 @@ impl Default for EngineConfig {
             hold_slop_mm: 8.0,
             gate_slop_mm: 10.0,
             timeout_ms: 1500,
-            lock_pointer: false,
+            lock_pointer: true,
         }
     }
 }
@@ -355,7 +355,7 @@ impl Default for RawEngine {
             hold_slop_mm: 8.0,
             gate_slop_mm: 10.0,
             timeout_ms: 1500,
-            lock_pointer: false,
+            lock_pointer: true,
         }
     }
 }
@@ -1798,11 +1798,11 @@ mod tests {
     #[test]
     fn lock_pointer_defaults_and_roundtrips() {
         let c = Config::parse("").unwrap();
+        assert!(c.engine.lock_pointer, "pointer lock is enabled by default");
+        let c = Config::parse("[engine]\nlock_pointer=false\n").unwrap();
         assert!(!c.engine.lock_pointer);
-        let c = Config::parse("[engine]\nlock_pointer=true\n").unwrap();
-        assert!(c.engine.lock_pointer);
         let r = c.validate_roundtrip().unwrap();
-        assert!(r.engine.lock_pointer);
+        assert!(!r.engine.lock_pointer);
         let tmpl = Config::parse(Config::template()).unwrap();
         assert!(tmpl.engine.lock_pointer);
     }

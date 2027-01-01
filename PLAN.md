@@ -105,7 +105,8 @@ scrolling, and native desktop gestures continue to come from the existing deskto
   configured axis, quick-actions dock, or potential non-tap gesture is active, the daemon
   confines the X11 pointer with `XGrabPointer` to a 1×1 window at its current position so
   touchpad motion cannot move the cursor; released immediately on lift/cancel (§4.3).
-  Uses no `EVIOCGRAB`; default schema false (tracked template enables it).
+  Uses no `EVIOCGRAB`; enabled by default (including media-seek axes); set
+  `lock_pointer = false` to disable.
 - An XEmbed systray icon on a polled X11 connection with menu actions: Pause/Resume
   gestures, Reload config, Show/Hide pad map, Quit (§7.5). No tray is required to run
   (`--headless` runs without X11).
@@ -673,7 +674,7 @@ clamping or numeric fallback. Non-finite floats (`nan`, `inf`) are rejected.
 | `engine.hold_ms` | `50..=5000` |
 | `engine.hold_slop_mm` | `0.5..=50.0` |
 | `engine.gate_slop_mm` | `0.5..=50.0` |
-| `engine.lock_pointer` | boolean (default false; tracked template sets true); freezes the X11 pointer while an configured axis/dock/potential non-tap gesture is active |
+| `engine.lock_pointer` | boolean (default true); freezes the X11 pointer while a configured axis/dock/potential non-tap gesture (including media-seek axes) is active |
 | `engine.timeout_ms` | `0..=60000` (0 disables the non-hold timeout) |
 | collection bounds | at most 64 zones, 256 bindings, 32 sequences, 16 axes, 16 docks; each dock has `1..=12` items; each sequence has `2..=6` steps |
 | zone names | `[A-Za-z0-9_-]+`; each zone is a table with exactly `rect = [x, y, w, h]` in percent; all finite, `0 ≤ x,y ≤ 100`, `w > 0`, `h > 0`, `x + w ≤ 100`, `y + h ≤ 100` |
