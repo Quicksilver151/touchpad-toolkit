@@ -43,9 +43,10 @@ built around **absolute position detection**.
 - **Graphical configuration editor (MVP)**
   - Tray **Configure…** opens or focuses a Catppuccin-Mocha-styled settings window with a
     lavender accent, square styling, compact spacing, sidebar navigation with full-height
-    active marker, consistent forms (stretched text/multiline command fields; fixed-size
-    right-aligned combos, numbers and buttons sharing one height), card sections, and a
-    sticky status/action footer,
+    active marker, compact categorized forms (stretched text/multiline command fields;
+    fixed-size right-aligned combos/numbers/buttons with centered combo labels and one
+    height), two-column groups for related short controls, card sections, and a
+    single-row sticky status/action footer,
     for editing the same TOML configuration: device selection/calibration, thresholds,
     visual zone editor, bindings, sequential combinations, gate anchors, axes, dock items,
     and HUD theme (including a draggable pad-map placement preview)

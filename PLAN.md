@@ -1455,19 +1455,25 @@ present and `bottom-left = [0, 75, 25, 25]`%:
   multiline text areas fill the remaining row to the card's right padding; (2)
   **fixed-size** combos, number fields and buttons use one 124px width and are
   right-aligned on a shared right edge (toggles are fixed-size and right-aligned too).
-  Buttons all use this fixed width/height. Content margins are 16×12, cards use 12px
-  padding and 6px gaps, rows 4px gaps. Command fields are auto-growing monospace multiline
-  areas (minimum 2 rows, full control-column width); Raw TOML uses a large scrollable
-  multiline editor (~460px maximum height). Selected text in every text edit is recolored
-  dark (`crust`) on the lavender selection highlight so contrast stays high. Related
-  fields are grouped with section headings; helper text sits in the control column.
-  Collection editors repeat the same rows inside square cards with title/delete header
-  rows; no ad-hoc inline parameter rows.
+  Buttons all use this fixed width/height. Combo triggers are custom-painted square
+  controls with horizontally and vertically centered selected text, single-line ellipsis
+  for long values, and a right-aligned arrow; long option text never grows the box.
+  Content margins are 16×12, cards use 12px padding and 6px gaps, rows 4px gaps. Where
+  two short fixed controls fit side by side they share a paired two-column grid (e.g.
+  thresholds, dimensions, Fingers/Hold, Action/Mode) to avoid empty middle space.
+  Command fields are auto-growing monospace multiline areas (minimum 2 rows, full
+  control-column width); Raw TOML uses a large scrollable multiline editor (~460px maximum
+  height). Selected text in every text edit is recolored dark (`crust`) on the lavender
+  selection highlight so contrast stays high. Related fields are grouped under compact
+  category headings (`TRIGGER`/`BEHAVIOR`/`OUTPUT`, `ITEMS`, `STEPS`, etc.) with helper
+  text in the control column. Collection editors repeat the same rows inside square cards
+  with title/delete header rows; no ad-hoc inline parameter rows.
   - **Sidebar (~184px, mantle background):** brand `Touchpad` / `Toolkit` (accent second
     line) plus `Settings` subtitle; top-to-bottom nav with 34px rows and active square
     surface0 highlight + full-row-height 3px accent left bar, muted text, hover highlight. Top group: Device &
     Pad, Engine, Bindings, Sequences, Axes, Docks, HUD Theme. **Raw TOML** is pinned at the
-    bottom with a quiet config-file caption (full path on hover).
+    bottom with a quiet config-file caption (full path on hover), and the **Auto save**
+    toggle (off by default, session-local; square track/knob) sits just above it.
   - **Content pane (base background, 16×12px margins):** active page only, in a per-page
     scroll area; page title + short muted description + divider, then square cards
     (`#24273a`, 1px surface1 border, 12px padding) with uppercase muted
@@ -1476,16 +1482,16 @@ present and `bottom-left = [0, 75, 25, 25]`%:
     header toolbar; Engine/Theme group related settings into cards; Device & Pad shows the
     styled pad-map preview beside a zone list; Raw TOML wraps its monospace editor in a
     card with a visible Load button.
-  - **Sticky full-width footer (mantle background, top border, ~70px):** spans below both
-    sidebar and content. Left: colored status dot + pill (`No unsaved changes` green /
-    `Saved, not applied` yellow / `Unsaved changes` yellow) and semantic status message
-    with text+color. Right: custom-painted buttons in priority order **Save & Apply**
-    (primary accent, lavender border/hover), **Apply** (secondary), **Close** (ghost),
-    **Reload from file**, **Reset defaults** (subtle), all fixed 124×30px; the custom
-    **Auto save** toggle (off by default, session-local; square track/knob) sits at the
-    right of the status row. Dirty Reset/Reload/Close (button or WM close)
-    replace the action row with an inline confirmation (`Keep editing` / destructive
-    confirm) instead of a modal. Checkboxes in pages use matching custom toggle switches.
+  - **Sticky full-width footer (mantle background, top border, 48px single row):** spans
+    below both sidebar and content with 9px vertical padding. Left: colored status marker
+    + truncated status text (`No unsaved changes` green / `Saved, not applied` yellow /
+    `Unsaved changes` yellow / semantic status or validation error with tooltip). Right:
+    custom-painted buttons in priority order **Save & Apply** (primary accent, lavender
+    border/hover), **Apply** (secondary), **Close** (ghost), **Reload from file**,
+    **Reset defaults** (subtle), all fixed 124×30px. Dirty Reset/Reload/Close (button or
+    WM close) replace the action buttons in the same single row with an inline
+    confirmation (`Keep editing` / destructive confirm) instead of a modal. Checkboxes in
+    pages use matching custom toggle switches.
   - **Contrast rule:** text/glyphs placed on accent/lavender fills (primary buttons,
     selected labels, active toggle knobs, active pad zones, selection highlights) use
     dark `crust`/`base` text or a dark surface, never light `text`/white; selected
